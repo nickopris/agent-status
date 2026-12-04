@@ -172,7 +172,39 @@ bash tests/api-smoke.sh https://status.example.com/api scratch/live/local.header
 
 ## Updating
 
-Extract the new server zip over `agent-status/`, letting it overwrite files. The zip never contains `config.php` or `data/`, so settings and the database stay. No restart is needed; schema changes apply on the next request.
+### Server
+
+1. Back up the database (see [Backups](#backups)).
+2. Build the new zip from an up-to-date checkout (`bash deploy/build-zips.sh`), or download the release zip.
+3. Extract `agent-status-server.zip` over the existing `agent-status/` folder, letting it overwrite files. These stay untouched:
+   - `private/config.php`: the zip never contains it.
+   - `private/data/`: the database. The zip only adds an empty `.gitkeep`.
+   - `public/dashboard/.htaccess` and your htpasswd file: the zip ships the template in `extras/`, not in `dashboard/`.
+4. Load the dashboard and sign in. Check the API answers; `401` without a token is correct:
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' https://status.example.com/api/jobs
+```
+
+No restart is needed. The schema upgrades itself on the next request: when the database's `user_version` is lower than the code's `SCHEMA_VERSION`, `schema.sql` is re-applied in one transaction. Every statement in it is `IF NOT EXISTS`, so existing data is kept.
+
+If you upload files one by one instead of extracting the zip, upload all of `private/lib.php`, `private/schema.sql` and `public/` together. A new `lib.php` with an old `schema.sql`, or the reverse, can leave the database or the dashboard out of step.
+
+### Each machine
+
+From a git checkout:
+
+```bash
+git -C ~/agent-status pull
+```
+
+```bash
+~/agent-status/client/install.sh
+```
+
+From the zip: extract the new `agent-status-client.zip` over the old folder, then run its `install.sh`.
+
+The installer is safe to run again. It refreshes the skill link, the CLAUDE.md rules and the heartbeat hooks, and keeps the URL and token in `~/.config/agent-status/`. Add `--configure` only to change the URL or token. Restart running Claude Code sessions so they load the updated skill and hooks.
 
 ## Removing test jobs
 
