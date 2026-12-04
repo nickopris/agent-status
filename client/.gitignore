@@ -1,0 +1,5 @@
+.DS_Store
+# Tokens live in ~/.config/agent-status/, never in this repo.
+token
+*.token
+*.header

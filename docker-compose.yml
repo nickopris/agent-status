@@ -1,0 +1,15 @@
+services:
+  app:
+    build: .
+    ports:
+      - "127.0.0.1:8080:80"
+    env_file:
+      - path: .env
+        required: false
+    volumes:
+      - ./public:/var/www/public:ro
+      - ./private:/var/www/private:ro
+      - data:/var/www/private/data
+
+volumes:
+  data:

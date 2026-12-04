@@ -1,0 +1,412 @@
+#!/usr/bin/env bash
+# agent-status — report Claude Code job status to the Agent Status Board.
+# Requires bash 3.2+, curl, jq. Run `agent-status help` for usage.
+set -euo pipefail
+
+PROG=agent-status
+VERSION=1.0.0
+CONFIG_DIR="${AGENT_STATUS_CONFIG_DIR:-$HOME/.config/agent-status}"
+
+E_API=1      # server answered non-2xx, or answered garbage
+E_USAGE=2    # bad arguments
+E_CONFIG=3   # missing/unsafe token or URL, missing dependency
+E_NETWORK=4  # could not reach the server
+
+KEY_RE='^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$'
+TOKEN_RE='^[A-Za-z0-9._~+/=-]{16,255}$'   # POSIX ERE caps {m,n} at 255 (macOS bash 3.2)
+HTTPS_RE='^https://[^/[:space:]]+'
+LOCAL_HTTP_RE='^http://(localhost|127\.0\.0\.1|\[::1\])(:[0-9]+)?(/|$)'
+STATES='queued in_progress blocked ready_for_review done cancelled'
+SOURCES='jira adhoc'
+KINDS='note progress blocker decision error'
+
+TOKEN=''
+BASE_URL=''
+BODY='{}'
+RESP=''
+JSON_OUT=0
+
+# jq helpers shared by the human-readable formatters.
+JQ_LIB='
+def age: (. // 0) as $s
+  | if $s < 60 then "\($s)s"
+    elif $s < 3600 then "\($s / 60 | floor)m"
+    elif $s < 86400 then "\($s / 3600 | floor)h\(($s % 3600) / 60 | floor)m"
+    else "\($s / 86400 | floor)d\(($s % 86400) / 3600 | floor)h" end;
+def items: if (.items_total // 0) > 0 then "\(.items_done)/\(.items_total)" else "-" end;
+'
+
+# ---------------------------------------------------------------- helpers
+
+die() {
+    local code=$1
+    shift
+    printf '%s: %s\n' "$PROG" "$*" >&2
+    exit "$code"
+}
+
+usage_err() { die "$E_USAGE" "$* (see: $PROG help)"; }
+
+need_value() { [ $# -ge 2 ] || usage_err "$1 needs a value"; }
+
+in_list() {
+    case " $2 " in
+        *" $1 "*) return 0 ;;
+    esac
+    return 1
+}
+
+check_key() {
+    [[ $1 =~ $KEY_RE ]] || usage_err "invalid $2 '$1' (letters, digits, '.', '_', '-'; max 100; must start with a letter or digit)"
+}
+
+check_enum() { # value name list
+    in_list "$1" "$3" || usage_err "$2 must be one of: $3"
+}
+
+is_object() { [ "$(jq -Rsr 'fromjson? | type' <<<"$1")" = object ]; }
+
+json_str()  { BODY=$(jq -c --arg k "$1" --arg v "$2" '.[$k] = $v' <<<"$BODY"); }
+json_raw()  { BODY=$(jq -c --arg k "$1" --argjson v "$2" '.[$k] = $v' <<<"$BODY"); }
+
+file_mode() {
+    case "$(uname -s)" in
+        Darwin | *BSD) stat -f %Lp "$1" ;;
+        *) stat -c %a "$1" ;;
+    esac
+}
+
+trim_file() { # prints file contents with all whitespace removed
+    local v
+    v=$(<"$1")
+    printf '%s' "${v//[[:space:]]/}"
+}
+
+# ---------------------------------------------------------------- config
+
+load_config() {
+    [ -n "$(type -P curl || true)" ] || die "$E_CONFIG" "curl is required"
+    [ -n "$(type -P jq || true)" ] || die "$E_CONFIG" "jq is required"
+
+    if [ -n "${AGENT_STATUS_TOKEN:-}" ]; then
+        TOKEN=${AGENT_STATUS_TOKEN//[[:space:]]/}
+    else
+        local f="$CONFIG_DIR/token" mode
+        [ -f "$f" ] || die "$E_CONFIG" "no token: set AGENT_STATUS_TOKEN or create $f (mode 600)"
+        [ -O "$f" ] || die "$E_CONFIG" "$f must be owned by you"
+        mode=$(file_mode "$f")
+        case $mode in
+            *00) ;;
+            *) die "$E_CONFIG" "$f is readable by others (mode $mode); run: chmod 600 $f" ;;
+        esac
+        TOKEN=$(trim_file "$f")
+    fi
+    [[ $TOKEN =~ $TOKEN_RE ]] || die "$E_CONFIG" "token is empty or has unexpected characters"
+
+    if [ -n "${AGENT_STATUS_URL:-}" ]; then
+        BASE_URL=${AGENT_STATUS_URL//[[:space:]]/}
+    elif [ -f "$CONFIG_DIR/url" ]; then
+        BASE_URL=$(trim_file "$CONFIG_DIR/url")
+    else
+        die "$E_CONFIG" "no base URL: set AGENT_STATUS_URL or write it to $CONFIG_DIR/url (e.g. https://status.example.com/api)"
+    fi
+    BASE_URL=${BASE_URL%/}
+    if ! [[ $BASE_URL =~ $HTTPS_RE ]] && ! [[ $BASE_URL =~ $LOCAL_HTTP_RE ]]; then
+        die "$E_CONFIG" "base URL must start with https:// (plain http is allowed only for localhost)"
+    fi
+}
+
+# ---------------------------------------------------------------- http
+
+# api METHOD PATH [JSON_BODY] — sets RESP to the response body; exits on failure.
+# The token goes to curl through a --config file descriptor, so it never appears in argv.
+api() {
+    local method=$1 path=$2 body=${3-} out status msg rc=0
+    if [ -n "$body" ]; then
+        out=$(printf '%s' "$body" | curl -sS --connect-timeout 5 --max-time 20 -X "$method" \
+            -w '\n%{http_code}' -H 'Accept: application/json' -H 'Content-Type: application/json' \
+            --data-binary @- \
+            --config <(printf 'header = "X-Agent-Token: %s"\n' "$TOKEN") \
+            "$BASE_URL$path") || rc=$?
+    else
+        out=$(curl -sS --connect-timeout 5 --max-time 20 -X "$method" \
+            -w '\n%{http_code}' -H 'Accept: application/json' \
+            --config <(printf 'header = "X-Agent-Token: %s"\n' "$TOKEN") \
+            "$BASE_URL$path") || rc=$?
+    fi
+    if [ "$rc" -ne 0 ]; then
+        die "$E_NETWORK" "could not reach $BASE_URL (curl exit $rc)"
+    fi
+
+    status=${out##*$'\n'}
+    RESP=${out%$'\n'*}
+    case $status in
+        2??) ;;
+        *)
+            msg=$(jq -Rsr 'fromjson? | .error? // empty | tostring' <<<"$RESP") || msg=''
+            [ -n "$msg" ] || msg=$(printf '%s' "$RESP" | tr -s '[:space:]' ' ' | cut -c1-200)
+            die "$E_API" "HTTP $status from $method $path: $msg"
+            ;;
+    esac
+    if ! is_object "$RESP"; then
+        die "$E_API" "unexpected non-JSON response from $method $path"
+    fi
+}
+
+# ---------------------------------------------------------------- argument splitting
+
+# Turns --opt=value into --opt value (up to a bare --) so every command parses one way.
+ARGS=()
+split_args() {
+    ARGS=()
+    local a rest=0
+    for a in "$@"; do
+        if [ "$rest" -eq 0 ]; then
+            case $a in
+                --) rest=1 ;;
+                --*=*)
+                    ARGS+=("${a%%=*}" "${a#*=}")
+                    continue
+                    ;;
+            esac
+        fi
+        ARGS+=("$a")
+    done
+}
+
+# ---------------------------------------------------------------- commands
+
+cmd_upsert() {
+    [ $# -ge 1 ] || usage_err "upsert needs a job key"
+    local key=$1
+    shift
+    check_key "$key" "job key"
+    local fields=0
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --title)   need_value "$@"; json_str title "$2" ;;
+            --state)   need_value "$@"; check_enum "$2" --state "$STATES"; json_str state "$2" ;;
+            --source)  need_value "$@"; check_enum "$2" --source "$SOURCES"; json_str source "$2" ;;
+            --url)     need_value "$@"; json_str url "$2" ;;
+            --summary) need_value "$@"; json_str summary "$2" ;;
+            --reason)  need_value "$@"; json_str blocked_reason "$2" ;;
+            --manager) need_value "$@"; json_str manager "$2" ;;
+            --json)    JSON_OUT=1; shift; continue ;;
+            *) usage_err "upsert: unknown option '$1'" ;;
+        esac
+        fields=$((fields + 1))
+        shift 2
+    done
+    [ "$fields" -gt 0 ] || usage_err "upsert needs at least one field (e.g. --title)"
+
+    api PUT "/jobs/$key" "$BODY"
+    if [ "$JSON_OUT" -eq 1 ]; then
+        printf '%s\n' "$RESP"
+    else
+        jq -r '"\(.job.key): \(if .created then "created" elif .changed then "updated" else "unchanged" end) (\(.job.state))"' <<<"$RESP"
+    fi
+}
+
+cmd_get() {
+    [ $# -ge 1 ] || usage_err "get needs a job key"
+    local key=$1 events=''
+    shift
+    check_key "$key" "job key"
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --events) need_value "$@"; [[ $2 =~ ^[0-9]{1,3}$ ]] || usage_err "--events must be a number"; events=$2; shift 2 ;;
+            --json)   JSON_OUT=1; shift ;;
+            *) usage_err "get: unknown option '$1'" ;;
+        esac
+    done
+
+    api GET "/jobs/$key${events:+?events=$events}"
+    if [ "$JSON_OUT" -eq 1 ]; then
+        printf '%s\n' "$RESP"
+        return
+    fi
+    jq -r "$JQ_LIB"'
+      .job as $j
+      | "\($j.key)  \($j.title)",
+        "state: \($j.state)   machine: \($j.machine)\(if $j.manager then " / " + $j.manager else "" end)   updated: \($j.age_seconds | age) ago",
+        (if $j.url then "url: \($j.url)" else empty end),
+        (if $j.blocked_reason then "BLOCKED: \($j.blocked_reason)" else empty end),
+        (if $j.summary then "summary: \($j.summary)" else empty end),
+        "checklist (\($j | items)):",
+        (if (.items | length) == 0 then "  (none)" else (.items[] | "  [\(if .done then "x" else " " end)] \(.key)  \(.title)") end),
+        "events (latest first):",
+        (if (.events | length) == 0 then "  (none)" else (.events[] | "  \(.created_at)  \(.machine)  \(.kind)  \(.note)") end)
+    ' <<<"$RESP"
+}
+
+cmd_list() {
+    local state=open mine=0 query
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --state) need_value "$@"
+                     [ "$2" = open ] || [ "$2" = all ] || check_enum "$2" --state "open all $STATES"
+                     state=$2; shift 2 ;;
+            --mine)  mine=1; shift ;;
+            --json)  JSON_OUT=1; shift ;;
+            *) usage_err "list: unknown option '$1'" ;;
+        esac
+    done
+    query="?state=$state"
+    [ "$mine" -eq 0 ] || query="$query&mine=1"
+
+    api GET "/jobs$query"
+    if [ "$JSON_OUT" -eq 1 ]; then
+        printf '%s\n' "$RESP"
+        return
+    fi
+    jq -r '"you are: \(.machine)   jobs: \(.jobs | length)"' <<<"$RESP"
+    local k s i a m t
+    printf '%-24s %-17s %-7s %-7s %-10s %s\n' KEY STATE ITEMS AGE MACHINE TITLE
+    while IFS=$'\t' read -r k s i a m t; do
+        printf '%-24s %-17s %-7s %-7s %-10s %s\n' "$k" "$s" "$i" "$a" "$m" "$t"
+    done < <(jq -r "$JQ_LIB"'.jobs[] | [.key, .state, items, (.age_seconds | age), .machine, .title] | map(tostring | gsub("[\t\n\r]"; " ")) | join("\t")' <<<"$RESP")
+}
+
+cmd_item() {
+    [ $# -ge 2 ] || usage_err "item needs a job key and an item key"
+    local key=$1 item=$2 fields=0
+    shift 2
+    check_key "$key" "job key"
+    check_key "$item" "item key"
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --title)    need_value "$@"; json_str title "$2"; shift 2 ;;
+            --position) need_value "$@"; [[ $2 =~ ^[0-9]{1,6}$ ]] || usage_err "--position must be a non-negative integer"
+                        json_raw position "$((10#$2))"; shift 2 ;;
+            --done)     json_raw done true; shift ;;
+            --undone)   json_raw done false; shift ;;
+            --json)     JSON_OUT=1; shift; continue ;;
+            *) usage_err "item: unknown option '$1'" ;;
+        esac
+        fields=$((fields + 1))
+    done
+    [ "$fields" -gt 0 ] || usage_err "item needs --title, --done, --undone or --position"
+
+    api PUT "/jobs/$key/items/$item" "$BODY"
+    if [ "$JSON_OUT" -eq 1 ]; then
+        printf '%s\n' "$RESP"
+    else
+        jq -r --arg job "$key" '"\($job)/\(.item.key): \(if .created then "created" elif .changed then "updated" else "unchanged" end) [\(if .item.done then "x" else " " end)] \(.item.title)"' <<<"$RESP"
+    fi
+}
+
+cmd_note() {
+    [ $# -ge 1 ] || usage_err "note needs a job key"
+    local key=$1 text='' from_stdin=0
+    local words=()
+    shift
+    check_key "$key" "job key"
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --kind) need_value "$@"; check_enum "$2" --kind "$KINDS"; json_str kind "$2"; shift 2 ;;
+            --json) JSON_OUT=1; shift ;;
+            --)     shift; while [ $# -gt 0 ]; do words+=("$1"); shift; done ;;
+            -)      from_stdin=1; shift ;;
+            --*)    usage_err "note: unknown option '$1'" ;;
+            *)      words+=("$1"); shift ;;
+        esac
+    done
+    if [ "$from_stdin" -eq 1 ]; then
+        text=$(cat)
+    elif [ "${#words[@]}" -gt 0 ]; then
+        text="${words[*]}"
+    else
+        usage_err "note needs text (as arguments, or '-' to read stdin)"
+    fi
+    [ -n "${text//[[:space:]]/}" ] || usage_err "note text is empty"
+    json_str note "$text"
+
+    api POST "/jobs/$key/events" "$BODY"
+    if [ "$JSON_OUT" -eq 1 ]; then
+        printf '%s\n' "$RESP"
+    else
+        jq -r --arg job "$key" '"\($job): \(.event.kind) #\(.event.id) added"' <<<"$RESP"
+    fi
+}
+
+# Silent on success (hook stdout can land in Claude's context); errors go to stderr.
+cmd_heartbeat() {
+    local session='' role='' job='' status='' from_hook=0 hook=''
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --session)   need_value "$@"; session=$2; shift 2 ;;
+            --role)      need_value "$@"; role=$2; shift 2 ;;
+            --job)       need_value "$@"; job=$2; shift 2 ;;
+            --status)    need_value "$@"; status=$2; shift 2 ;;
+            --from-hook) from_hook=1; shift ;;
+            --json)      JSON_OUT=1; shift ;;
+            *) usage_err "heartbeat: unknown option '$1'" ;;
+        esac
+    done
+    if [ "$from_hook" -eq 1 ]; then
+        hook=$(cat)
+        is_object "$hook" || usage_err "--from-hook expects hook JSON on stdin"
+        [ -n "$session" ] || session=$(jq -r '.session_id // empty' <<<"$hook")
+        # e.g. "SessionStart:resume", "Stop", "SubagentStop:Explore". Subagent stops refresh the
+        # parent session's row (same session_id) rather than creating one row per subagent.
+        [ -n "$status" ] || status=$(jq -r '[.hook_event_name, (.source // .agent_type // empty)] | map(select(. != null and . != "")) | join(":")' <<<"$hook")
+        [ -n "$role" ] || role=manager
+    fi
+    [ -n "$session" ] || usage_err "heartbeat needs --session (or --from-hook with session_id on stdin)"
+    [ -z "$job" ] || check_key "$job" "--job"
+
+    json_str session "$session"
+    [ -z "$role" ] || json_str role "$role"
+    [ -z "$job" ] || json_str job_key "$job"
+    [ -z "$status" ] || json_str status "$status"
+
+    api POST /heartbeat "$BODY"
+    [ "$JSON_OUT" -eq 0 ] || printf '%s\n' "$RESP"
+}
+
+usage() {
+    cat <<EOF
+$PROG $VERSION — report job status to the Agent Status Board
+
+Usage:
+  $PROG upsert KEY [--title T] [--state S] [--source jira|adhoc] [--url U]
+                   [--summary S] [--reason R] [--manager M]
+  $PROG get KEY [--events N]
+  $PROG list [--state open|all|STATE] [--mine]
+  $PROG item KEY ITEM_KEY [--title T] [--done|--undone] [--position N]
+  $PROG note KEY [--kind note|progress|blocker|decision|error] TEXT... | -
+  $PROG heartbeat [--session ID] [--role R] [--job KEY] [--status S] [--from-hook]
+
+  Add --json to any command for the raw API response.
+  Options also accept --opt=value. An empty value (--url '') clears a field.
+
+States: $STATES
+  blocked requires --reason; leaving blocked clears it.
+  done is accepted only from ready_for_review.
+
+Config (environment first, then files in $CONFIG_DIR):
+  AGENT_STATUS_TOKEN  or  token  (file must be mode 600)
+  AGENT_STATUS_URL    or  url    (e.g. https://status.example.com/api)
+  AGENT_STATUS_CONFIG_DIR overrides the config directory.
+
+Exit codes: 0 ok, 1 API error (non-2xx), 2 usage, 3 config, 4 network.
+EOF
+}
+
+main() {
+    [ $# -ge 1 ] || { usage >&2; exit "$E_USAGE"; }
+    local cmd=$1
+    shift
+    case $cmd in
+        help | -h | --help) usage; return ;;
+        version | --version) printf '%s %s\n' "$PROG" "$VERSION"; return ;;
+        upsert | get | list | item | note | heartbeat) ;;
+        *) usage_err "unknown command '$cmd'" ;;
+    esac
+    split_args "$@"
+    set -- ${ARGS[@]+"${ARGS[@]}"}
+    load_config
+    "cmd_$cmd" "$@"
+}
+
+main "$@"

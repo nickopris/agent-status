@@ -1,0 +1,76 @@
+---
+name: agent-status
+description: Report job status to the Agent Status Board with the agent-status CLI (create/update jobs, checklist items, notes, blocked/ready_for_review states, reload state after a restart). Use when the agent-status rules in CLAUDE.md call for a status update.
+allowed-tools: Bash(agent-status *) Bash("${CLAUDE_SKILL_DIR}/bin/agent-status" *)
+---
+
+# agent-status
+
+Mechanics only. *When* to report is defined in `~/.claude/CLAUDE.md`.
+
+Run `agent-status` (on PATH after install) or `~/.claude/skills/agent-status/bin/agent-status`.
+Token and URL are already configured. Never print, echo or pass the token yourself.
+
+## Keys
+
+- **Job key**: the Jira key when there is one (`ABC-123`, `--source jira --url <issue url>`),
+  otherwise a short stable slug (`fix-newsletter-footer`, default `--source adhoc`).
+  Letters, digits, `.`, `_`, `-`; max 100. Reuse the same key for the same task forever.
+- **Item key**: a stable slug per checklist step (`write-tests`). Never renumber.
+
+## Commands
+
+```bash
+agent-status list --mine                     # open jobs last updated by this machine
+agent-status list --state queued --mine      # tasks waiting to be picked up (ask the user first)
+agent-status list --state all                # everything; --state blocked etc. also works
+agent-status get ABC-123                     # job + checklist + last events: reload state after a restart
+agent-status upsert ABC-123 --title "Short task title" --source jira \
+  --url https://example.atlassian.net/browse/ABC-123 --manager <project-name>
+agent-status upsert ABC-123 --state in_progress
+agent-status upsert ABC-123 --summary "One or two lines on approach/outcome"
+agent-status item ABC-123 write-tests --title "Write tests"   # add a step
+agent-status item ABC-123 write-tests --done                 # tick it (--undone to untick)
+agent-status note ABC-123 "Chose B over A because …"         # --kind note|progress|blocker|decision|error
+agent-status upsert ABC-123 --state blocked --reason "Waiting on staging DB credentials from you"
+agent-status upsert ABC-123 --state ready_for_review --summary "What was done, where to look"
+```
+
+- `upsert` is a partial update: only the flags you pass change. Repeating a call is harmless
+  (`unchanged`). `--title` is required only when the job does not exist yet.
+- An empty value clears a field: `--url ''`.
+- Long note text: `printf '%s\n' "…" | agent-status note KEY -`.
+- Add `--json` for the raw API response.
+
+## Picking up a queued task
+
+Jobs the user adds on the dashboard are `queued`, have manager `dashboard`, a key like
+`fix-login-redirect-3f2a`, and the description in the summary (`get` shows it).
+Ask the user before starting one. After their yes:
+
+```bash
+agent-status get fix-login-redirect-3f2a      # still queued? if not, another session has it
+agent-status upsert fix-login-redirect-3f2a --state in_progress --manager <project-name>
+agent-status item fix-login-redirect-3f2a first-step --title "First step"
+```
+
+Keep the existing key; don't create a new job for the same task.
+
+## States
+
+`queued` → `in_progress` → `ready_for_review` → `done`; also `blocked` and `cancelled`.
+
+- `blocked` requires `--reason` (what you need, from whom). Leaving `blocked` clears it.
+- `done` is accepted only from `ready_for_review`, and only after the user has accepted the work.
+- Every state change is logged as an event automatically; don't add a duplicate note.
+
+## Errors
+
+Exit codes: `1` API rejected the call (message says why, e.g. `HTTP 422: blocked_reason is required`),
+`2` bad arguments, `3` config problem (tell the user), `4` server unreachable.
+A failed status update must not stop the real work: report it to the user once and carry on.
+
+## Never
+
+Put secrets, tokens, env dumps, raw logs or stack traces in titles, summaries, reasons or notes.
+Summarise instead ("tests failed: 3 auth specs, timeout on login").

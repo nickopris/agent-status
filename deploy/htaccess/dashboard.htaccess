@@ -1,0 +1,11 @@
+# Optional: basic auth for the dashboard via .htaccess (Apache, or any server that reads .htaccess).
+# Upload as: public/dashboard/.htaccess
+# Skip this file if you protect /dashboard/ in the server config or with your host's
+# "password-protect a directory" tool instead.
+#
+# AuthUserFile must be the absolute filesystem path to the .htpasswd file, kept outside the web root.
+# Create the file with deploy/make-htpasswd.sh (or: htpasswd -c /path/to/.htpasswd <user>).
+AuthType Basic
+AuthName "Agent Status"
+AuthUserFile /absolute/path/to/agent-status/.htpasswd
+Require valid-user

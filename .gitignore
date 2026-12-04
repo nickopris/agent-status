@@ -1,0 +1,16 @@
+# Secrets (see README "Secrets")
+/private/config.php
+/.env
+/scratch/
+
+# Runtime data and build output
+/private/data/*
+!/private/data/.gitkeep
+/dist/
+
+# Local tooling
+/.idea/
+/.claude/
+.ledger.jsonl
+.sidecar.json
+.DS_Store
