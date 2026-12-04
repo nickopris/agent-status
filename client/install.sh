@@ -148,8 +148,21 @@ rewrite_settings() { # with_hooks(0/1)
 configure() {
     mkdir -p "$CONFIG_DIR"
     chmod 700 "$CONFIG_DIR"
-    local url token
-    read -r -p "  API base URL (e.g. https://status.example.com/api): " url
+    local url token tries=0
+    while :; do
+        read -r -p "  API base URL (e.g. https://status.example.com/api, blank to keep current): " url \
+            || die "no input for the API base URL"
+        url=${url//[[:space:]]/}
+        url=${url%/}
+        case $url in
+            */dashboard | */dashboard/*)
+                say "That is the dashboard address, which is behind the browser password. The API sits beside it: try ${url%%/dashboard*}/api"
+                tries=$((tries + 1))
+                [ "$tries" -lt 3 ] || die "API base URL still points at the dashboard"
+                ;;
+            *) break ;;
+        esac
+    done
     [ -z "$url" ] || printf '%s\n' "$url" > "$CONFIG_DIR/url"
     read -r -s -p "  Token (input hidden, blank to keep current): " token
     printf '\n'

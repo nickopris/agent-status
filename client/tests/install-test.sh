@@ -39,6 +39,14 @@ OUT=$(install 2>&1); check 'install runs' $? "$OUT"
 printf '%s\n' "$OUT" | grep -q 'connected as machine: local'; check 'install verifies connection' $? "$OUT"
 OUT=$(install 2>&1); check 'second install runs (idempotent)' $? "$OUT"
 
+GOOD_URL=$(cat "$T/config/url")
+OUT=$(printf 'https://status.example.com/app/dashboard/api\n%s\n\n' "$GOOD_URL" | install --configure 2>&1)
+check 'configure: dashboard URL re-prompts' "$(printf '%s' "$OUT" | grep -qF 'try https://status.example.com/app/api' && echo 0 || echo 1)" "$OUT"
+check 'configure: keeps the corrected URL' "$([ "$(cat "$T/config/url")" = "$GOOD_URL" ] && echo 0 || echo 1)" "$(cat "$T/config/url")"
+printf '%s\n' "$OUT" | grep -q 'connected as machine: local'; check 'configure: connects after the correction' $? "$OUT"
+OUT=$(printf 'https://x.example/dashboard\nhttps://x.example/dashboard/\nhttps://x.example/dashboard/api\n' | install --configure 2>&1); RC=$?
+check 'configure: gives up after three dashboard URLs' "$([ "$RC" -ne 0 ] && [ "$(cat "$T/config/url")" = "$GOOD_URL" ] && echo 0 || echo 1)" "$OUT"
+
 S="$T/claude/settings.json"
 check 'settings: permissions preserved' "$(jqtrue '.permissions.allow == ["Bash(git status)"]' "$S")"
 check 'settings: other PreToolUse hook untouched' "$(jqtrue '.hooks.PreToolUse[0].hooks[0].command == "rtk-rewrite"' "$S")"

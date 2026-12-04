@@ -65,6 +65,10 @@ chmod 600 scratch/cli-config/token
 AGENT_STATUS_URL=http://example.com/api run list;   expect 'plain http to remote host -> 3' 3 'https://'
 AGENT_STATUS_URL=http://127.0.0.1:1/api run list;   expect 'unreachable server -> 4' 4 'could not reach'
 AGENT_STATUS_TOKEN=nope-nope-nope-nope run list;    expect 'rejected token -> 1' 1 'HTTP 401'
+AGENT_STATUS_URL=https://status.example.com/app/dashboard/api run list
+expect 'dashboard URL -> 3 with the API URL to use' 3 'probably https://status.example.com/app/api'
+AGENT_STATUS_URL=https://status.example.com/dashboard run list
+expect 'bare dashboard URL -> 3' 3 'probably https://status.example.com/api'
 
 run upsert "$KEY";              expect 'upsert without fields -> 2' 2
 run upsert 'bad key';           expect 'invalid key -> 2' 2 'invalid job key'
@@ -145,6 +149,19 @@ PATH="$PWD/scratch/fakebin:$PATH" run upsert "$KEY" --title x
 expect 'fake curl: network error path' 4
 check 'token absent from curl argv' "$(grep -qF "$LOCAL_TOKEN" scratch/fake-curl-argv.txt && echo 1 || echo 0)"
 check 'token sent via --config header' "$(grep -qF "X-Agent-Token: $LOCAL_TOKEN" scratch/fake-curl-config.txt && echo 0 || echo 1)"
+
+# A web server's own HTML 401 page (basic auth on the wrong folder) gets an explanation, not raw HTML.
+mkdir -p scratch/fakebin-html
+cat > scratch/fakebin-html/curl <<'FAKE'
+#!/bin/bash
+printf '<!DOCTYPE html>\n<html><head><title>401 Unauthorized</title></head><body>Login</body></html>\n%s' "${FAKE_STATUS:-401}"
+FAKE
+chmod 700 scratch/fakebin-html/curl
+PATH="$PWD/scratch/fakebin-html:$PATH" run list
+expect 'HTML 401 -> explains the login came from the web server' 1 'asked for a login before the request reached the API'
+check 'HTML 401 -> raw HTML not shown' "$(printf '%s' "$ERR" | grep -qF '<html' && echo 1 || echo 0)"
+FAKE_STATUS=404 PATH="$PWD/scratch/fakebin-html:$PATH" run list
+expect 'HTML 404 -> says it is not the API' 1 'got an HTML page instead of the API'
 
 echo "passed $PASS, failed $FAIL"
 [ "$FAIL" -eq 0 ]

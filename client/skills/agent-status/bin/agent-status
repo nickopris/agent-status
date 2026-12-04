@@ -16,6 +16,7 @@ KEY_RE='^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$'
 TOKEN_RE='^[A-Za-z0-9._~+/=-]{16,255}$'   # POSIX ERE caps {m,n} at 255 (macOS bash 3.2)
 HTTPS_RE='^https://[^/[:space:]]+'
 LOCAL_HTTP_RE='^http://(localhost|127\.0\.0\.1|\[::1\])(:[0-9]+)?(/|$)'
+DASHBOARD_RE='/dashboard(/|$)'   # the dashboard folder sits behind basic auth; the API is beside it
 STATES='queued in_progress blocked ready_for_review done cancelled'
 SOURCES='jira adhoc'
 KINDS='note progress blocker decision error'
@@ -114,6 +115,9 @@ load_config() {
     if ! [[ $BASE_URL =~ $HTTPS_RE ]] && ! [[ $BASE_URL =~ $LOCAL_HTTP_RE ]]; then
         die "$E_CONFIG" "base URL must start with https:// (plain http is allowed only for localhost)"
     fi
+    if [[ $BASE_URL =~ $DASHBOARD_RE ]]; then
+        die "$E_CONFIG" "base URL $BASE_URL points into the dashboard folder, which is behind the browser password. Use the API URL beside it, probably ${BASE_URL%%/dashboard*}/api (run install.sh --configure to change it)"
+    fi
 }
 
 # ---------------------------------------------------------------- http
@@ -144,6 +148,13 @@ api() {
         2??) ;;
         *)
             msg=$(jq -Rsr 'fromjson? | .error? // empty | tostring' <<<"$RESP") || msg=''
+            if [ -z "$msg" ] && grep -qiE '<(!doctype|html)' <<<"$RESP"; then
+                # An HTML page means the web server answered, not the API.
+                case $status in
+                    401 | 403) msg="the web server asked for a login before the request reached the API. Check the base URL ($BASE_URL) is the API URL (e.g. https://status.example.com/api), not a password-protected folder such as the dashboard" ;;
+                    *) msg="got an HTML page instead of the API. Check the base URL ($BASE_URL); it should be the API URL, e.g. https://status.example.com/api" ;;
+                esac
+            fi
             [ -n "$msg" ] || msg=$(printf '%s' "$RESP" | tr -s '[:space:]' ' ' | cut -c1-200)
             die "$E_API" "HTTP $status from $method $path: $msg"
             ;;
