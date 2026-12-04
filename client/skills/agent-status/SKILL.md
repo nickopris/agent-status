@@ -56,6 +56,27 @@ agent-status item fix-login-redirect-3f2a first-step --title "First step"
 
 Keep the existing key; don't create a new job for the same task.
 
+## Chasing silent jobs
+
+An `in_progress` job turns STALE on the board when, for 15 minutes, nothing on it has changed and
+its machine has sent no heartbeat. Work you handed to another session or agent keeps running while
+your own session is idle, so check on it:
+
+```bash
+agent-status list --state in_progress --mine   # AGE = time since the job was last updated
+```
+
+For each job with an AGE of 10 minutes or more whose work is being done by another session or agent:
+
+1. Ask that session for progress through the channel you used to hand the work over.
+2. Post its answer as a progress note, in one or two lines:
+   `agent-status note KEY --kind progress "AGENT7: image fixed at 375/768, checking 1280"`.
+   If it is waiting on something, set the job `blocked` with the reason instead.
+3. If you get no answer, post a progress note that you asked and got none. Don't repeat
+   that note every turn: one unanswered ask per job is enough, then leave it to go STALE.
+
+Only post what the worker actually told you. Never post a note just to clear the STALE badge.
+
 ## States
 
 `queued` → `in_progress` → `ready_for_review` → `done`; also `blocked` and `cancelled`.

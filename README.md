@@ -45,7 +45,7 @@ States are `queued`, `in_progress`, `blocked`, `ready_for_review`, `done` and `c
 
 ## Dashboard
 
-Server-rendered, behind web-server basic auth. Jobs are ordered blocked first, then ready_for_review, in_progress and queued. An in-progress job is flagged **STALE** when its machine has sent no heartbeat for `stale_after_seconds` (900 by default). The page refreshes every 60 seconds and shows times in `display_timezone`.
+Server-rendered, behind web-server basic auth. Jobs are ordered blocked first, then ready_for_review, in_progress and queued. An in-progress job is flagged **STALE** when, for `stale_after_seconds` (900 by default), nothing on the job has changed and its machine has sent no heartbeat. Any note, checklist tick or state change keeps it alive, so a manager can keep delegated work fresh by posting progress. The page refreshes every 60 seconds and shows times in `display_timezone`.
 
 - **Machines** (top bar) lists machines that have sent a heartbeat. A configured but never-connected machine stays hidden.
 - **New job** opens a form with title, description and machine. The job is created as `queued` with manager `dashboard`. Agents list queued jobs for their machine at session start and ask you before picking one up (see the client rules).
@@ -76,7 +76,7 @@ docker compose up -d --build
 - API at `http://127.0.0.1:8080/api`, dashboard at `http://127.0.0.1:8080/dashboard/`.
 - After changing `.env`, recreate the container with `docker compose up -d --force-recreate`.
 - The tests read tokens from `scratch/local.header` and `scratch/cloud.header` (one `X-Agent-Token: <token>` line each, two different machines).
-- `bash tests/seed-demo.sh` fills in demo jobs. It makes DEMO-204 STALE on purpose.
+- `bash tests/seed-demo.sh` fills in demo jobs. DEMO-204 turns STALE 15 minutes later on purpose, because only the local machine sends heartbeats.
 - `docker compose down -v` wipes the local database.
 
 ## Tests

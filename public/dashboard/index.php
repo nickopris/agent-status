@@ -395,7 +395,7 @@ sort($machines);
           <h3><?php if ($collapsible): ?><a class="expand" href="<?= h($toggleUrl($j['job_key'])) ?>"
                  aria-expanded="<?= $isOpen ? 'true' : 'false' ?>"><?= h($j['title']) ?></a><?php else: ?><?= h($j['title']) ?><?php endif ?></h3>
           <div class="badges">
-            <?php if ($j['stale']): ?><span class="badge stale" title="No heartbeat from <?= h($j['machine']) ?> for over <?= h(age($d['stale_after'])) ?>">STALE</span><?php endif ?>
+            <?php if ($j['stale']): ?><span class="badge stale" title="No update to this job and no heartbeat from <?= h($j['machine']) ?> for over <?= h(age($d['stale_after'])) ?>">STALE</span><?php endif ?>
             <span class="badge s-<?= h($j['state']) ?>"><?= h(state_label($j['state'])) ?></span>
           </div>
         </header>

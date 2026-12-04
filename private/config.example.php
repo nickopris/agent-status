@@ -12,7 +12,7 @@ return [
     'require_https'            => true,   // set false only for local http testing
     'trust_forwarded_proto'    => false,  // true only behind a TLS-terminating proxy you control
     'max_body_bytes'           => 65536,
-    'stale_after_seconds'      => 900,    // dashboard: in_progress + no machine heartbeat for this long = STALE
+    'stale_after_seconds'      => 900,    // dashboard: in_progress + no job update and no machine heartbeat for this long = STALE
     'heartbeat_retention_days' => 7,
     'dashboard_require_remote_user' => true, // dashboard refuses to render unless the web server authenticated the request
     'events_default_limit'     => 20,

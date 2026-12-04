@@ -851,6 +851,16 @@ function mark_job_done_from_dashboard(mixed $key, string $user): string
 }
 
 /**
+ * An in_progress job is stale when neither the job itself nor its machine's heartbeat changed within
+ * $threshold seconds. Any update (note, checklist tick, state change), from any machine, keeps it alive,
+ * so delegated work stays fresh while the manager's machine is idle.
+ */
+function job_is_stale(string $state, int $updatedAt, ?int $machineSeen, int $now, int $threshold): bool
+{
+    return $state === 'in_progress' && $now - max($updatedAt, $machineSeen ?? 0) > $threshold;
+}
+
+/**
  * Everything the dashboard needs, in one consistent read.
  * Open jobs are ordered blocked → ready_for_review → in_progress → queued, newest update first.
  */
@@ -936,8 +946,7 @@ function dashboard_data(string $q = ''): array
         $machineSeen[$h['machine']] = max($machineSeen[$h['machine']] ?? 0, $h['last_seen']);
     }
     foreach ($jobs as &$j) {
-        $seen        = $machineSeen[$j['machine']] ?? null;
-        $j['stale']  = $j['state'] === 'in_progress' && ($seen === null || $now - $seen > $stale);
+        $j['stale']  = job_is_stale($j['state'], (int) $j['updated_at'], $machineSeen[$j['machine']] ?? null, $now, $stale);
         $j['events'] = $events[$j['id']] ?? [];
         $j['items']  = $items[$j['id']] ?? [];
     }

@@ -45,7 +45,8 @@ job "$HDR_CLOUD" old-report '{"state":"ready_for_review"}'
 job "$HDR_CLOUD" old-report '{"state":"done"}'
 job "$HDR_LOCAL" spike-x '{"title":"Spike: evaluate queue library","state":"cancelled"}'
 
-# Only the local machine sends heartbeats, so DEMO-204 (cloud, in_progress) shows as STALE.
+# Only the local machine sends heartbeats, so DEMO-204 (cloud, in_progress) shows as STALE once
+# stale_after_seconds (15 min by default) pass with no further update to it.
 call "$HDR_LOCAL" POST /heartbeat '{"session":"9f1c2e7a-local-manager","role":"manager","job_key":"DEMO-150","status":"working"}'
 call "$HDR_LOCAL" POST /heartbeat '{"session":"a77d03b1-local-sub","role":"subagent","job_key":"DEMO-101","status":"stopped"}'
 
