@@ -266,7 +266,7 @@ sort($machines);
 <meta name="robots" content="noindex, nofollow">
 <title><?= ($counts['blocked'] ?? 0) ? '(' . (int) $counts['blocked'] . ' blocked) ' : '' ?>Agent Status</title>
 <link rel="icon" type="image/svg+xml" href="<?= ($counts['blocked'] ?? 0) ? 'favicon-blocked.svg?v=1' : 'favicon.svg?v=1' ?>">
-<link rel="stylesheet" href="style.css?v=14">
+<link rel="stylesheet" href="style.css?v=15">
 <script src="copy.js?v=1" defer></script>
 </head>
 <body>

@@ -345,7 +345,8 @@ a.progress:hover .plabel { color: var(--ink); text-decoration: underline; }
 .progress progress::-webkit-progress-value { background: var(--progress); }
 .progress progress::-moz-progress-bar { background: var(--progress); }
 
-.summary { margin: 8px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 4; line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+/* Open and blocked cards show the whole description; only collapsed cards clamp it. */
+.summary { margin: 8px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 
 .events { margin: 10px 0 0; padding: 0; list-style: none; border-top: 1px solid var(--line); }
 .events li { display: grid; grid-template-columns: 64px 1fr; gap: 0 8px; padding: 5px 0; border-bottom: 1px dashed var(--line); font-size: 12.5px; }
@@ -367,7 +368,7 @@ a.progress:hover .plabel { color: var(--ink); text-decoration: underline; }
 .job.collapsed .meta { flex-wrap: nowrap; overflow: hidden; white-space: nowrap; }
 .job.collapsed .meta > * { flex-shrink: 0; }
 .job.collapsed .meta > :last-child { flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.job.collapsed .summary { -webkit-line-clamp: 1; line-clamp: 1; }
+.job.collapsed .summary { display: -webkit-box; -webkit-line-clamp: 1; line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden; }
 .card-foot { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
 .foot-age { margin-left: auto; color: var(--muted); font-size: 12px; white-space: nowrap; }
 .age { display: inline-flex; align-items: center; gap: 4px; }
