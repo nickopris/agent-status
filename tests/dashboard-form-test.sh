@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Tests the dashboard "New job" form against the local stack: CSRF refusals, validation,
-# creation, and the resulting job via the API.
+# Tests the dashboard forms against the local stack (New job, Mark done, search, comments for
+# the agent): CSRF refusals, validation, and the results via the API, including inbox and ack.
 # Usage: bash tests/dashboard-form-test.sh [dashboard-url] [api-url] [header-file]
 # The dashboard login comes from .env via a netrc file (mode 600); the password is never in argv.
 set -euo pipefail
@@ -168,5 +168,58 @@ st=$(dash "${DASH}?q=$JKEY")
 check "JIRA label links to the issue" "$(grep -q "<a class=\"jira-tag\" href=\"https://example.atlassian.net/browse/$JKEY\"" "$OUT/body.html"; echo $?)"
 check "Jira ID copies, not a link" "$(grep -q "class=\"copy\" data-copy=\"$JKEY\"" "$OUT/body.html" && ! grep -q "<a class=\"jira\"" "$OUT/body.html"; echo $?)"
 
-echo "passed $pass, failed $fail (created $KEY, $RKEY, $SKEY, $JKEY)"
+# 8. Comments for the agent: dashboard box, API inbox and ack, receipts on the card
+CKEY="comment-test-$N"
+curl -sS -X PUT -H @"$HEADER" -H 'Content-Type: application/json' -o "$OUT/put.json" \
+    --data '{"title":"Comment test","state":"in_progress"}' "$API/jobs/$CKEY"
+UPDATED_BEFORE=$(curl -sS -H @"$HEADER" "$API/jobs/$CKEY" | jq -r .job.updated_at)
+st=$(dash "${DASH}?open=$CKEY")
+check "open card offers a comment link, no box yet" "$(grep -q "comment=$CKEY#j-$CKEY" "$OUT/body.html" && ! grep -q 'name="comment"' "$OUT/body.html"; echo $?)"
+st=$(dash "${DASH}?comment=$CKEY")
+check "?comment=KEY opens the box on that card, refresh paused" "$(grep -q 'name="comment"' "$OUT/body.html" && grep -q "id=\"j-$CKEY\"" "$OUT/body.html" && ! grep -q 'http-equiv="refresh"' "$OUT/body.html"; echo $?)"
+st=$(dash -X POST -H 'Origin: https://evil.example' -H 'Sec-Fetch-Site: cross-site' --data-urlencode "token=$TOKEN" \
+    --data-urlencode "action=comment" --data-urlencode "key=$CKEY" --data-urlencode "comment=hi" "$DASH")
+check "cross-site comment -> 403" "$([ "$st" = 403 ]; echo $?)"
+st=$(dash -X POST "${SAME[@]}" --data-urlencode "token=$TOKEN" --data-urlencode "action=comment" --data-urlencode "key=$CKEY" --data-urlencode "comment=   " "${DASH}?open=$CKEY")
+check "empty comment -> 422, box stays open" "$([ "$st" = 422 ] && grep -q 'name="comment"' "$OUT/body.html"; echo $?)"
+st=$(dash -X POST "${SAME[@]}" --data-urlencode "token=$TOKEN" --data-urlencode "action=comment" --data-urlencode "key=$RKEY" --data-urlencode "comment=too late" "$DASH")
+check "comment on a done job -> 409" "$([ "$st" = 409 ]; echo $?)"
+st=$(dash -X POST "${SAME[@]}" --data-urlencode "token=$TOKEN" --data-urlencode "action=comment" --data-urlencode "key=$CKEY" \
+    --data-urlencode $'comment=Use the <b>UK</b> layout\ncommentword'"$N" "${DASH}?open=$CKEY")
+check "comment -> 303" "$([ "$st" = 303 ]; echo $?)"
+LOC=$(tr -d '\r' < "$OUT/headers.txt" | sed -n 's/^[Ll]ocation: //p')
+check "redirects back to the card" "$([ "$LOC" = "./?open=$CKEY#j-$CKEY" ]; echo $?)"
+check "comment does not change the job's updated time" "$([ "$(curl -sS -H @"$HEADER" "$API/jobs/$CKEY" | jq -r .job.updated_at)" = "$UPDATED_BEFORE" ]; echo $?)"
+
+st=$(dash "${DASH}?open=$CKEY")
+check "card shows the comment escaped, not seen yet" "$(grep -q 'Use the &lt;b&gt;UK&lt;/b&gt; layout' "$OUT/body.html" && grep -q 'not seen by an agent yet' "$OUT/body.html"; echo $?)"
+st=$(dash "$DASH")
+check "collapsed card counts unseen comments" "$(grep -q '1 unseen comment<' "$OUT/body.html"; echo $?)"
+st=$(dash "${DASH}?q=commentword$N")
+check "search finds comment text" "$(grep -q "id=\"j-$CKEY\"" "$OUT/body.html"; echo $?)"
+
+curl -sS -H @"$HEADER" -o "$OUT/inbox.json" "$API/inbox"
+CID=$(jq -r --arg k "$CKEY" '[.comments[] | select(.job_key == $k)][0].id // empty' "$OUT/inbox.json")
+check "API inbox lists it for the job's machine, with author" "$([ -n "$CID" ] && jqok --arg k "$CKEY" --arg u "$USER_NAME" 'any(.comments[]; .job_key == $k and .author == $u and .acked_at == null)' "$OUT/inbox.json"; echo $?)"
+curl -sS -H @scratch/cloud.header -o "$OUT/inbox-cloud.json" "$API/inbox"
+check "other machines' inbox does not" "$(jqok --arg k "$CKEY" 'all(.comments[]; .job_key != $k)' "$OUT/inbox-cloud.json"; echo $?)"
+curl -sS -H @"$HEADER" -o "$OUT/job.json" "$API/jobs/$CKEY"
+check "GET job includes comments" "$(jqok --argjson id "$CID" 'any(.comments[]; .id == $id)' "$OUT/job.json"; echo $?)"
+
+st=$(curl -sS -o "$OUT/ack.json" -w '%{http_code}' -X POST -H @"$HEADER" "$API/comments/$CID/ack")
+check "ack -> 200, changed" "$([ "$st" = 200 ] && jqok '.changed == true and .comment.acked_by == "local"' "$OUT/ack.json"; echo $?)"
+st=$(curl -sS -o "$OUT/ack.json" -w '%{http_code}' -X POST -H @scratch/cloud.header "$API/comments/$CID/ack")
+check "ack again keeps the first machine" "$([ "$st" = 200 ] && jqok '.changed == false and .comment.acked_by == "local"' "$OUT/ack.json"; echo $?)"
+st=$(curl -sS -o "$OUT/ack.json" -w '%{http_code}' -X POST -H @"$HEADER" "$API/comments/999999999/ack")
+check "ack missing comment -> 404" "$([ "$st" = 404 ]; echo $?)"
+st=$(curl -sS -o "$OUT/ack.json" -w '%{http_code}' -X POST -H @"$HEADER" "$API/comments/abc/ack")
+check "ack bad id -> 422" "$([ "$st" = 422 ]; echo $?)"
+st=$(curl -sS -o "$OUT/ack.json" -w '%{http_code}' -H @"$HEADER" "$API/comments/$CID/ack")
+check "GET ack -> 405" "$([ "$st" = 405 ]; echo $?)"
+curl -sS -H @"$HEADER" -o "$OUT/inbox.json" "$API/inbox"
+check "acked comment leaves the inbox" "$(jqok --arg k "$CKEY" 'all(.comments[]; .job_key != $k)' "$OUT/inbox.json"; echo $?)"
+st=$(dash "${DASH}?open=$CKEY")
+check "card shows who saw it" "$(grep -q '✓ seen by local' "$OUT/body.html" && ! grep -q 'not seen by an agent yet' "$OUT/body.html"; echo $?)"
+
+echo "passed $pass, failed $fail (created $KEY, $RKEY, $SKEY, $JKEY, $CKEY)"
 [ "$fail" -eq 0 ]

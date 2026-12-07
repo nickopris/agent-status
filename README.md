@@ -32,11 +32,13 @@ All endpoints are JSON and require `X-Agent-Token`. The machine name is taken fr
 |---|---|
 | `PUT /jobs/{key}` | Upsert (partial, idempotent; `title` required on create) |
 | `GET /jobs?state=open\|all\|<state>&mine=1` | List with checklist done/total |
-| `GET /jobs/{key}?events=N` | Job, checklist and recent events |
+| `GET /jobs/{key}?events=N` | Job, checklist, recent events and dashboard comments |
 | `PUT /jobs/{key}/items/{item_key}` | Upsert checklist item (`title`, `done`, `position`) |
 | `POST /jobs/{key}/events` | Append a note (`kind`: note, progress, blocker, decision, error) |
 | `POST /heartbeat` | Upsert by machine + session |
 | `GET /heartbeats` | List with age in seconds |
+| `GET /inbox` | Unacknowledged dashboard comments on open jobs whose machine is the caller's |
+| `POST /comments/{id}/ack` | Mark a comment as acted on (idempotent; the first machine to ack is kept) |
 
 States are `queued`, `in_progress`, `blocked`, `ready_for_review`, `done` and `cancelled`.
 - `blocked` needs a `blocked_reason`; leaving `blocked` clears it.
@@ -52,6 +54,7 @@ Server-rendered, behind web-server basic auth. Jobs are ordered blocked first, t
 - **Cards** other than blocked ones are collapsed to a fixed height; click to open. Clicking a job or Jira ID copies it (`copy.js`, the page's only script). Only the **JIRA** label links to the issue.
 - **Search** (`?q=`) matches any text on a card: key, title, description, blocked reason, manager, machine, URL, checklist items and every note, including done and cancelled jobs.
 - **✓ Mark done** on a Ready for review card moves the job to `done` and records who accepted it. Telling the agent still works too.
+- **+ Comment for the agent** on an open card sends a message about that job to the agent working on it (auto-refresh pauses while you type). The comment goes to the job's machine. A Stop hook hands it to a session there when that session next finishes a turn, and the agent acknowledges it once it has acted on it. The card shows "not seen by an agent yet" until then, then "✓ seen by <machine>". A collapsed card shows how many comments are unseen. Comments don't change the job's updated time, so they never hide a STALE job.
 - **Closed jobs** show their checklist progress; expand a row for its summary, checklist and notes.
 
 Because the browser sends the basic-auth login with any request, every dashboard POST must be same-origin (`Sec-Fetch-Site` or `Origin`) and carry a signed form token. The signing key is `dashboard_form_secret` if set, otherwise a random secret generated once and stored in the database.
@@ -110,10 +113,10 @@ bash client/tests/install-test.sh
 Expected results:
 - API smoke suite: 47 checks. Leaves one `SMOKE-*` job behind.
 - `request_path` routing (PATH_INFO and REQUEST_URI fallback): 10 checks
-- dashboard: New job, Mark done, search and card details: 53 checks. Leaves a few `*-test-*` jobs behind.
+- dashboard: New job, Mark done, search, card details and comments: 74 checks. Leaves a few `*-test-*` jobs behind.
 - admin: token generation, API auth, revoke, closed-job details: 29 checks
-- CLI under macOS `/bin/bash` 3.2: 49 checks
-- installer, using a scratch Claude home: 30 checks
+- CLI under macOS `/bin/bash` 3.2: 64 checks
+- installer, using a scratch Claude home: 36 checks
 
 The smoke suite can also run against a deployed site:
 
@@ -144,7 +147,7 @@ git clone https://github.com/nickopris/agent-status.git ~/agent-status
 
 or unzip `dist/agent-status-client.zip` into `~` and run `~/agent-status-client/install.sh --configure`.
 
-It installs the `agent-status` skill, imports the rules into `~/.claude/CLAUDE.md`, and adds async heartbeat hooks for `SessionStart`, `Stop` and `SubagentStop`.
+It installs the `agent-status` skill, imports the rules into `~/.claude/CLAUDE.md`, adds async heartbeat hooks for `SessionStart`, `Stop` and `SubagentStop`, and adds a `Stop` hook that hands dashboard comments to the session.
 
 ## Secrets (all gitignored, never in a zip)
 

@@ -4,7 +4,7 @@
 set -euo pipefail
 
 PROG=agent-status
-VERSION=1.0.0
+VERSION=1.1.0
 CONFIG_DIR="${AGENT_STATUS_CONFIG_DIR:-$HOME/.config/agent-status}"
 
 E_API=1      # server answered non-2xx, or answered garbage
@@ -26,6 +26,8 @@ BASE_URL=''
 BODY='{}'
 RESP=''
 JSON_OUT=0
+MAX_TIME=20  # seconds per request; the Stop-hook inbox check uses less so a slow board never stalls a turn
+COMMENT_ID_RE='^[1-9][0-9]{0,17}$'
 
 # jq helpers shared by the human-readable formatters.
 JQ_LIB='
@@ -127,13 +129,13 @@ load_config() {
 api() {
     local method=$1 path=$2 body=${3-} out status msg rc=0
     if [ -n "$body" ]; then
-        out=$(printf '%s' "$body" | curl -sS --connect-timeout 5 --max-time 20 -X "$method" \
+        out=$(printf '%s' "$body" | curl -sS --connect-timeout 5 --max-time "$MAX_TIME" -X "$method" \
             -w '\n%{http_code}' -H 'Accept: application/json' -H 'Content-Type: application/json' \
             --data-binary @- \
             --config <(printf 'header = "X-Agent-Token: %s"\n' "$TOKEN") \
             "$BASE_URL$path") || rc=$?
     else
-        out=$(curl -sS --connect-timeout 5 --max-time 20 -X "$method" \
+        out=$(curl -sS --connect-timeout 5 --max-time "$MAX_TIME" -X "$method" \
             -w '\n%{http_code}' -H 'Accept: application/json' \
             --config <(printf 'header = "X-Agent-Token: %s"\n' "$TOKEN") \
             "$BASE_URL$path") || rc=$?
@@ -245,9 +247,99 @@ cmd_get() {
         (if $j.summary then "summary: \($j.summary)" else empty end),
         "checklist (\($j | items)):",
         (if (.items | length) == 0 then "  (none)" else (.items[] | "  [\(if .done then "x" else " " end)] \(.key)  \(.title)") end),
+        "comments from the dashboard (latest first):",
+        (if ((.comments // []) | length) == 0 then "  (none)" else (.comments[]
+          | "  #\(.id)  \(.created_at)  from \(.author)  \(if .acked_at then "acked by \(.acked_by)" else "NOT ACKED" end)\n    \(.note | gsub("\n"; "\n    "))") end),
         "events (latest first):",
         (if (.events | length) == 0 then "  (none)" else (.events[] | "  \(.created_at)  \(.machine)  \(.kind)  \(.note)") end)
     ' <<<"$RESP"
+}
+
+# Unacknowledged dashboard comments on this machine's open jobs.
+# --from-hook (Stop hook): prints a {"decision":"block"} JSON only when there are comments this
+# session has not been shown yet, so Claude keeps going and acts on them; otherwise prints nothing.
+cmd_inbox() {
+    local from_hook=0 hook='' session=''
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --from-hook) from_hook=1; shift ;;
+            --json)      JSON_OUT=1; shift ;;
+            *) usage_err "inbox: unknown option '$1'" ;;
+        esac
+    done
+    if [ "$from_hook" -eq 1 ]; then
+        hook=$(cat)
+        is_object "$hook" || usage_err "--from-hook expects hook JSON on stdin"
+        session=$(jq -r '.session_id // empty' <<<"$hook")
+        MAX_TIME=5
+    fi
+
+    api GET /inbox
+    if [ "$from_hook" -eq 1 ]; then
+        inbox_hook_output "$session"
+        return
+    fi
+    if [ "$JSON_OUT" -eq 1 ]; then
+        printf '%s\n' "$RESP"
+        return
+    fi
+    jq -r "$JQ_LIB"'
+      if (.comments | length) == 0 then "no unacknowledged comments for machine \(.machine)"
+      else
+        (.comments[] | "#\(.id)  \(.job_key)  from \(.author)  \(.age_seconds | age) ago  (\(.job_title))\n  \(.note | gsub("\n"; "\n  "))"),
+        "",
+        "Act on each comment, then acknowledge it: agent-status ack ID"
+      end
+    ' <<<"$RESP"
+}
+
+# Shows each comment once per session: ids already shown are kept in $CONFIG_DIR/inbox-shown/<session>.
+# A session that does not own the job ignores it once; the owner acks it and nobody sees it again.
+inbox_hook_output() {
+    local session dir file shown new
+    session=$(printf '%s' "$1" | tr -cd 'A-Za-z0-9._-' | cut -c1-100)
+    [ -n "$session" ] || session=unknown
+    dir="$CONFIG_DIR/inbox-shown"
+    mkdir -p "$dir"
+    chmod 700 "$dir"
+    find "$dir" -type f -mtime +7 -exec rm -f {} +
+    file="$dir/$session"
+    shown='[]'
+    [ ! -f "$file" ] || shown=$(jq -R -s 'split("\n") | map(select(test("^[0-9]+$")) | tonumber)' "$file")
+    new=$(jq -c --argjson shown "$shown" '[.comments[] | select(.id as $i | $shown | index($i) | not)]' <<<"$RESP")
+    [ "$(jq 'length' <<<"$new")" -gt 0 ] || return 0
+    jq -r '.[].id' <<<"$new" >> "$file"
+    jq -n --argjson c "$new" --arg m "$(jq -r '.machine' <<<"$RESP")" '{
+      decision: "block",
+      reason: (
+        "The user left \($c | length) new comment\(if ($c | length) == 1 then "" else "s" end) on the Agent Status Board for jobs on this machine (\($m)). "
+        + "Treat each as a message from the user about that job only.\n\n"
+        + ([$c[] | "Comment #\(.id) on \(.job_key) \"\(.job_title)\" (from \(.author)):\n\(.note)"] | join("\n\n"))
+        + "\n\nIf you are working on that job in this session: act on the comment, then run `agent-status ack <id>`. "
+        + "If you handed the job to another session, pass the comment on to it, then ack it. "
+        + "If the job is not yours in this session, ignore the comment and do not ack it; this session will not be shown it again."
+      )
+    }'
+}
+
+cmd_ack() {
+    [ $# -ge 1 ] || usage_err "ack needs at least one comment id"
+    local id ids=()
+    for id in "$@"; do
+        case $id in
+            --json) JSON_OUT=1 ;;
+            *) [[ $id =~ $COMMENT_ID_RE ]] || usage_err "invalid comment id '$id'"; ids+=("$id") ;;
+        esac
+    done
+    [ "${#ids[@]}" -gt 0 ] || usage_err "ack needs at least one comment id"
+    for id in "${ids[@]}"; do
+        api POST "/comments/$id/ack"
+        if [ "$JSON_OUT" -eq 1 ]; then
+            printf '%s\n' "$RESP"
+        else
+            jq -r '.comment as $c | "comment #\($c.id) on \($c.job_key): \(if .changed then "acknowledged" else "already acknowledged by \($c.acked_by)" end)"' <<<"$RESP"
+        fi
+    done
 }
 
 cmd_list() {
@@ -387,6 +479,8 @@ Usage:
   $PROG item KEY ITEM_KEY [--title T] [--done|--undone] [--position N]
   $PROG note KEY [--kind note|progress|blocker|decision|error] TEXT... | -
   $PROG heartbeat [--session ID] [--role R] [--job KEY] [--status S] [--from-hook]
+  $PROG inbox [--from-hook]        unacknowledged dashboard comments on this machine's jobs
+  $PROG ack COMMENT_ID...          mark comments as acted on
 
   Add --json to any command for the raw API response.
   Options also accept --opt=value. An empty value (--url '') clears a field.
@@ -411,7 +505,7 @@ main() {
     case $cmd in
         help | -h | --help) usage; return ;;
         version | --version) printf '%s %s\n' "$PROG" "$VERSION"; return ;;
-        upsert | get | list | item | note | heartbeat) ;;
+        upsert | get | list | item | note | heartbeat | inbox | ack) ;;
         *) usage_err "unknown command '$cmd'" ;;
     esac
     split_args "$@"

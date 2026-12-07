@@ -55,9 +55,13 @@ for ev in SessionStart Stop SubagentStop; do
     check "settings: exactly one agent-status hook on $ev" \
         "$(jqtrue "[.hooks.$ev[].hooks[] | select(.command | contains(\"heartbeat --from-hook\"))] | length == 1" "$S")"
 done
-check 'settings: hook is async with timeout' "$(jqtrue '.hooks.Stop[-1].hooks[0] | .async == true and .timeout == 30 and .type == "command"' "$S")"
-check 'settings: hook can never exit non-zero' "$(jqtrue '.hooks.Stop[-1].hooks[0].command | endswith("|| true")' "$S")"
-check 'settings: hook uses the custom config dir' "$(jqtrue '.hooks.Stop[-1].hooks[0].command | contains("AGENT_STATUS_CONFIG_DIR=")' "$S")"
+HB='[.hooks.Stop[].hooks[] | select(.command | contains("heartbeat --from-hook"))][0]'
+IB='[.hooks.Stop[].hooks[] | select(.command | contains("inbox --from-hook"))]'
+check 'settings: hook is async with timeout' "$(jqtrue "$HB | .async == true and .timeout == 30 and .type == \"command\"" "$S")"
+check 'settings: hook can never exit non-zero' "$(jqtrue "$HB.command | endswith(\"|| true\")" "$S")"
+check 'settings: hook uses the custom config dir' "$(jqtrue "$HB.command | contains(\"AGENT_STATUS_CONFIG_DIR=\")" "$S")"
+check 'settings: exactly one inbox hook, on Stop only' "$(jqtrue "($IB | length == 1) and ([.hooks.SessionStart[], .hooks.SubagentStop[] | .hooks[] | select(.command | contains(\"inbox --from-hook\"))] | length == 0)" "$S")"
+check 'settings: inbox hook runs in the foreground, short timeout, never fails' "$(jqtrue "$IB[0] | (.async // false) == false and .timeout == 15 and (.command | endswith(\"|| true\"))" "$S")"
 [ -f "$S.bak.agent-status" ]; check 'settings: backup written' $?
 
 C="$T/claude/CLAUDE.md"
@@ -65,7 +69,7 @@ head -3 "$C" | cmp -s - "$T/CLAUDE.md.orig"; check 'CLAUDE.md: existing content 
 [ "$(grep -c 'agent-status:begin' "$C")" = 1 ]; check 'CLAUDE.md: exactly one managed block' $?
 IMPORT=$(sed -n 's/^@\(.*agent-status-rules\.md\)$/\1/p' "$C")
 [ -f "$IMPORT" ]; check 'CLAUDE.md: import points at the rules file' $? "$IMPORT"
-[ "$(wc -l < "$IMPORT")" -le 12 ]; check 'rules file stays short' $?
+[ "$(wc -l < "$IMPORT")" -le 13 ]; check 'rules file stays short' $?
 
 [ -f "$T/claude/skills/agent-status/SKILL.md" ]; check 'skill link resolves to SKILL.md' $?
 head -1 "$T/claude/skills/agent-status/SKILL.md" | grep -qx -- '---'; check 'SKILL.md starts with frontmatter' $?

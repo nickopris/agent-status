@@ -4,14 +4,16 @@ declare(strict_types=1);
 require __DIR__ . '/../../private/lib.php';
 
 // Board page. Basic auth is enforced by the web server; REMOTE_USER is checked as a fail-safe
-// so a misconfigured server never exposes the board. Writes: New job and Mark done (POST,
-// guarded by dashboard_check_post).
+// so a misconfigured server never exposes the board. Writes: New job, Mark done and Comment
+// (POST, guarded by dashboard_check_post).
 dashboard_headers();
 
 $user      = (string) ($_SERVER['REMOTE_USER'] ?? '');
 $formError = null;
 $notice    = null;
 $formIn    = ['title' => '', 'description' => '', 'machine' => ''];
+$commentErrKey = null; // comment that failed validation: reopen its box with the text kept
+$commentIn     = '';
 
 try {
     enforce_https();
@@ -35,6 +37,24 @@ try {
                 }
                 $notice = $e->getMessage(); // e.g. an agent moved it out of review meanwhile
                 http_response_code($e->status);
+            }
+        } elseif ($action === 'comment') {
+            // Comment for the agent on an open card. Back to the same card afterwards.
+            try {
+                $key = add_dashboard_comment($_POST['key'] ?? null, $_POST['comment'] ?? null, $user !== '' ? $user : 'unknown');
+                $qs  = (string) ($_SERVER['QUERY_STRING'] ?? '');
+                header('Location: ./' . ($qs !== '' ? '?' . $qs : '') . '#j-' . rawurlencode($key), true, 303);
+                exit;
+            } catch (HttpError $e) {
+                if (!in_array($e->status, [404, 409, 422], true)) {
+                    throw $e;
+                }
+                $notice = $e->getMessage();
+                http_response_code($e->status);
+                if ($e->status === 422) {
+                    $commentErrKey = is_string($_POST['key'] ?? null) ? $_POST['key'] : null;
+                    $commentIn     = is_string($_POST['comment'] ?? null) ? $_POST['comment'] : '';
+                }
             }
         } elseif ($action === 'new') {
             foreach ($formIn as $k => $_) {
@@ -232,7 +252,21 @@ $toggleUrl = function (string $key) use ($open, $filter, $pageUrl): string {
 // "New job" form: opened with ?new=1 (or kept open after a validation error). While it is open
 // the page does not auto-refresh, so typed text is never lost.
 $showNew  = $formError !== null || ($_GET['new'] ?? '') === '1';
+
+// Comment box: opened with ?comment=KEY (or kept open after an error, with the text kept).
+// Like the New job form, it pauses the auto-refresh while open.
+$commentKey = null;
+foreach ([$commentErrKey, $_GET['comment'] ?? null] as $k) {
+    if ($commentKey === null && is_string($k) && preg_match(KEY_PATTERN, $k)) {
+        $commentKey = $k;
+    }
+}
+if ($commentKey !== null && !in_array($commentKey, $open, true)) {
+    $open[] = $commentKey;
+}
+$paused   = $showNew || $commentKey !== null;
 $boardUrl = $pageUrl($filter, $open);
+$commentUrl = fn (string $key): string => $boardUrl . ($boardUrl === './' ? '?' : '&') . 'comment=' . rawurlencode($key) . '#j-' . $key;
 $newUrl   = $boardUrl . ($boardUrl === './' ? '?' : '&') . 'new=1';
 $formToken    = dashboard_form_token($user !== '' ? $user : 'unknown');
 $formMachines = connected_machines();
@@ -262,11 +296,11 @@ sort($machines);
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<?php if (!$showNew): ?><meta http-equiv="refresh" content="60"><?php endif ?>
+<?php if (!$paused): ?><meta http-equiv="refresh" content="60"><?php endif ?>
 <meta name="robots" content="noindex, nofollow">
 <title><?= ($counts['blocked'] ?? 0) ? '(' . (int) $counts['blocked'] . ' blocked) ' : '' ?>Agent Status</title>
 <link rel="icon" type="image/svg+xml" href="<?= ($counts['blocked'] ?? 0) ? 'favicon-blocked.svg?v=1' : 'favicon.svg?v=1' ?>">
-<link rel="stylesheet" href="style.css?v=15">
+<link rel="stylesheet" href="style.css?v=16">
 <script src="copy.js?v=1" defer></script>
 </head>
 <body>
@@ -326,7 +360,7 @@ sort($machines);
     <?php if ($q !== ''): ?><a class="search-clear" href="<?= h($pageUrl($filter, $open, '')) ?>" title="Clear search">×</a><?php endif ?>
   </form>
 
-  <p class="generated">Updated <?= h(date('H:i:s T', $now)) ?> · <?= $showNew ? 'auto-refresh paused' : 'refreshes every 60s' ?></p>
+  <p class="generated">Updated <?= h(date('H:i:s T', $now)) ?> · <?= $paused ? 'auto-refresh paused' : 'refreshes every 60s' ?></p>
 </header>
 
 <main>
@@ -441,6 +475,41 @@ sort($machines);
           <p class="summary"><?= h($j['summary']) ?></p>
         <?php endif ?>
 
+        <?php if ($isOpen): ?>
+          <section class="comments" aria-label="Comments for the agent">
+            <?php if ($j['comments']): ?>
+              <ol>
+              <?php foreach ($j['comments'] as $c): ?>
+                <li class="<?= $c['acked_at'] === null ? 'unseen' : 'seen' ?>">
+                  <span class="kind">Comment</span>
+                  <span class="note"><?= h($c['note']) ?></span>
+                  <span class="ev-meta"><?= h($c['author']) ?> · <?= when((int) $c['created_at'], $now) ?> ·
+                    <?php if ($c['acked_at'] === null): ?><span class="ack none">not seen by an agent yet</span>
+                    <?php else: ?><span class="ack">✓ seen by <?= h($c['acked_by']) ?> <?= when((int) $c['acked_at'], $now) ?></span><?php endif ?>
+                  </span>
+                </li>
+              <?php endforeach ?>
+              </ol>
+            <?php endif ?>
+            <?php if ($commentKey === $j['job_key']): ?>
+              <form class="comment-form" method="post" action="<?= h($boardUrl) ?>#j-<?= h($j['job_key']) ?>">
+                <input type="hidden" name="token" value="<?= h($formToken) ?>">
+                <input type="hidden" name="action" value="comment">
+                <input type="hidden" name="key" value="<?= h($j['job_key']) ?>">
+                <label class="sr-only" for="c-<?= h($j['job_key']) ?>">Comment for the agent on <?= h($j['job_key']) ?></label>
+                <textarea id="c-<?= h($j['job_key']) ?>" name="comment" rows="3" maxlength="<?= LIMITS['note'] ?>" required autofocus
+                          placeholder="Comment for the agent working on this job. It reaches the agent when it next finishes a turn."><?= h($commentIn) ?></textarea>
+                <div class="comment-actions">
+                  <button type="submit">Send to agent</button>
+                  <a href="<?= h($boardUrl) ?>#j-<?= h($j['job_key']) ?>">Cancel</a>
+                </div>
+              </form>
+            <?php else: ?>
+              <a class="add-comment" href="<?= h($commentUrl($j['job_key'])) ?>">+ Comment for the agent</a>
+            <?php endif ?>
+          </section>
+        <?php endif ?>
+
         <?php if ($j['events'] && $isOpen): ?>
           <ol class="events">
           <?php foreach ($j['events'] as $e): ?>
@@ -456,6 +525,9 @@ sort($machines);
         <?php if ($collapsible): ?>
           <div class="card-foot">
             <a class="toggle" href="<?= h($toggleUrl($j['job_key'])) ?>"><?= $isOpen ? '▴ Show less' : '▾ Show more' ?></a>
+            <?php if ($j['unseen'] > 0 && !$isOpen): ?>
+              <a class="unseen-count" href="<?= h($toggleUrl($j['job_key'])) ?>" title="Comments no agent has acknowledged yet"><?= (int) $j['unseen'] ?> unseen comment<?= $j['unseen'] === 1 ? '' : 's' ?></a>
+            <?php endif ?>
             <span class="foot-age age"><?= clock_icon() ?><?= when($j['updated_at'], $now) ?></span>
             <?php if ($j['state'] === 'ready_for_review'): ?>
               <form class="done-form" method="post" action="<?= h($boardUrl) ?>">

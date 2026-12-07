@@ -12,6 +12,8 @@ require __DIR__ . '/../private/lib.php';
  *   POST /jobs/{key}/events
  *   POST /heartbeat
  *   GET  /heartbeats
+ *   GET  /inbox                    unacknowledged dashboard comments for this machine's jobs
+ *   POST /comments/{id}/ack
  */
 function route(string $method, array $seg, string $machine): never
 {
@@ -54,6 +56,14 @@ function route(string $method, array $seg, string $machine): never
         case $seg === ['heartbeats']:
             $allow('GET');
             send_json(200, list_heartbeats());
+
+        case $seg === ['inbox']:
+            $allow('GET');
+            send_json(200, inbox($machine));
+
+        case count($seg) === 3 && $seg[0] === 'comments' && $seg[2] === 'ack':
+            $allow('POST');
+            send_json(200, ack_comment($seg[1], $machine));
     }
     send_json(404, ['error' => 'not found']);
 }

@@ -401,6 +401,26 @@ a.progress:hover .plabel { color: var(--ink); text-decoration: underline; }
 .done-form button:hover { background: var(--done); color: var(--panel); }
 .notice { margin: 4px 0 12px; }
 
+/* Comments for the agent (open cards): the user's notes, each with an "acknowledged" receipt. */
+.comments { margin: 10px 0 0; }
+.comments ol { margin: 0 0 6px; padding: 0; list-style: none; }
+.comments li { display: grid; grid-template-columns: 64px 1fr; gap: 0 8px; padding: 6px 8px; margin-bottom: 4px; border-radius: 6px; background: var(--review-bg); font-size: 12.5px; }
+.comments li.unseen { box-shadow: inset 3px 0 0 var(--review); }
+.comments .kind { grid-row: span 2; color: var(--review); font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; padding-top: 1px; }
+.comments .note { white-space: pre-wrap; overflow-wrap: anywhere; }
+.comments .ev-meta { color: var(--muted); font-size: 11px; }
+.comments .ack { color: var(--done); }
+.comments .ack.none { color: var(--review); font-weight: 600; }
+.add-comment { display: inline-block; font-size: 12px; color: var(--review); text-decoration: none; }
+.add-comment:hover { text-decoration: underline; }
+.comment-form { display: grid; gap: 6px; }
+.comment-form textarea { width: 100%; min-height: 72px; resize: vertical; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--ink); font: inherit; font-size: 13px; }
+.comment-form textarea:focus { outline: 2px solid var(--review); outline-offset: -1px; }
+.comment-actions { display: flex; align-items: center; gap: 12px; font-size: 12px; }
+.comment-actions a { color: var(--muted); }
+.comment-actions button { padding: 3px 12px; border: 1px solid var(--review); border-radius: 999px; background: var(--review); color: var(--panel); font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
+.unseen-count { font-size: 11px; font-weight: 600; color: var(--review); background: var(--review-bg); border-radius: 999px; padding: 1px 8px; text-decoration: none; white-space: nowrap; }
+
 /* Each status is a full-width grid, blocked first. */
 .none { margin: 0; color: var(--muted); font-size: 13px; }
 

@@ -18,7 +18,7 @@ CONFIGURE=0
 
 BEGIN_MARK='<!-- agent-status:begin (managed by agent-status install.sh) -->'
 END_MARK='<!-- agent-status:end -->'
-HOOK_TAG="/skills/agent-status/bin/agent-status' heartbeat --from-hook"   # matches hook_command() output
+HOOK_TAG="/skills/agent-status/bin/agent-status' "   # matches every hook command we write (heartbeat and inbox)
 
 die() { printf 'install: %s\n' "$*" >&2; exit 1; }
 say() { printf '  %s\n' "$*"; }
@@ -108,15 +108,15 @@ rewrite_claude_md() { # with_block(0/1)
 
 # ---------------------------------------------------------------- settings.json hooks
 
-hook_command() {
+hook_command() { # subcommand
     local env=''
     [ "$CONFIG_DIR" = "$HOME/.config/agent-status" ] || env="AGENT_STATUS_CONFIG_DIR='$CONFIG_DIR' "
     # Never let a failure block Claude: exit 2 from a Stop hook would stop Claude from stopping.
-    printf "%s'%s' heartbeat --from-hook 2>>'%s/hook-errors.log' || true" "$env" "$CLI" "$CONFIG_DIR"
+    printf "%s'%s' %s --from-hook 2>>'%s/hook-errors.log' || true" "$env" "$CLI" "$1" "$CONFIG_DIR"
 }
 
 rewrite_settings() { # with_hooks(0/1)
-    local current tmp cmd
+    local current tmp cmd inbox
     if [ -f "$SETTINGS" ]; then
         current=$(cat "$SETTINGS")
         [ -n "$(tr -d '[:space:]' <<<"$current")" ] || current='{}'
@@ -125,9 +125,12 @@ rewrite_settings() { # with_hooks(0/1)
     else
         current='{}'
     fi
-    cmd=$(hook_command)
+    cmd=$(hook_command heartbeat)
+    inbox=$(hook_command inbox)
     tmp=$(mktemp "$CLAUDE_DIR/.settings.json.XXXXXX")
-    jq --arg tag "$HOOK_TAG" --arg cmd "$cmd" --argjson add "$1" '
+    # Heartbeats run in the background. The Stop inbox check runs in the foreground, because only a
+    # foreground Stop hook can hand dashboard comments to Claude before the turn ends.
+    jq --arg tag "$HOOK_TAG" --arg cmd "$cmd" --arg inbox "$inbox" --argjson add "$1" '
         def ours: (.hooks // []) | any(.command? // "" | contains($tag));
         def strip: map(select(ours | not));
         .hooks = (.hooks // {})
@@ -135,6 +138,7 @@ rewrite_settings() { # with_hooks(0/1)
         | if $add == 1 then
             reduce ("SessionStart", "Stop", "SubagentStop") as $ev (.;
               .hooks[$ev] = ((.hooks[$ev] // []) + [{hooks: [{type: "command", command: $cmd, async: true, timeout: 30}]}]))
+            | .hooks.Stop += [{hooks: [{type: "command", command: $inbox, timeout: 15}]}]
           else . end
         | .hooks |= with_entries(select(.value | length > 0))
         | if (.hooks | length) == 0 then del(.hooks) else . end
@@ -189,7 +193,7 @@ chmod 755 "$SKILL_SRC/bin/agent-status"
 link "$SKILL_SRC" "$SKILL_LINK"
 link "$SKILL_SRC/bin/agent-status" "$BIN_LINK"
 rewrite_claude_md 1 && say "CLAUDE.md imports $RULES"
-rewrite_settings 1 && say "hooks: SessionStart, Stop, SubagentStop (async) in $SETTINGS"
+rewrite_settings 1 && say "hooks: heartbeat on SessionStart, Stop, SubagentStop (async); comment inbox on Stop, in $SETTINGS"
 mkdir -p "$CONFIG_DIR" && chmod 700 "$CONFIG_DIR"
 
 [ "$CONFIGURE" -eq 0 ] || configure

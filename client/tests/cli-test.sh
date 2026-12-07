@@ -163,5 +163,34 @@ check 'HTML 401 -> raw HTML not shown' "$(printf '%s' "$ERR" | grep -qF '<html' 
 FAKE_STATUS=404 PATH="$PWD/scratch/fakebin-html:$PATH" run list
 expect 'HTML 404 -> says it is not the API' 1 'got an HTML page instead of the API'
 
+# Comments: inbox, ack and the Stop-hook delivery (fake board answers with one comment).
+run inbox;                                          expect 'inbox on the real board' 0
+run ack abc;                                        expect 'ack bad id -> 2' 2 'invalid comment id'
+run ack;                                            expect 'ack without id -> 2' 2
+run ack 999999999;                                  expect 'ack missing comment -> 1' 1 'HTTP 404'
+mkdir -p scratch/fakebin-inbox
+cat > scratch/fakebin-inbox/curl <<'FAKE'
+#!/bin/bash
+cat scratch/fake-inbox.json
+printf '\n200'
+FAKE
+chmod 700 scratch/fakebin-inbox/curl
+printf '%s' '{"machine":"local","comments":[{"id":41,"job_key":"WEB-9","job_title":"Hero video","author":"nick","note":"Use the UK layout","age_seconds":30,"acked_at":null,"acked_by":null}]}' > scratch/fake-inbox.json
+rm -rf scratch/cli-config/inbox-shown
+hook_inbox() { printf '{"session_id":"%s","hook_event_name":"Stop"}' "$1" | PATH="$PWD/scratch/fakebin-inbox:$PATH" cli inbox --from-hook 2>scratch/cli-err.txt; }
+OUT=$(hook_inbox sess-a); RC=$?; ERR=$(cat scratch/cli-err.txt)
+check 'hook: new comment blocks the stop with it' "$(jq -e '.decision == "block" and (.reason | contains("Comment #41 on WEB-9") and contains("Use the UK layout") and contains("agent-status ack"))' <<<"$OUT" | grep -q true && echo 0 || echo 1)"
+OUT=$(hook_inbox sess-a); RC=$?; ERR=$(cat scratch/cli-err.txt)
+check 'hook: same session is not shown it twice' "$([ "$RC" -eq 0 ] && [ -z "$OUT" ] && echo 0 || echo 1)"
+OUT=$(hook_inbox sess-b); RC=$?; ERR=$(cat scratch/cli-err.txt)
+check 'hook: another session is shown it once' "$(jq -e '.decision == "block"' <<<"$OUT" | grep -q true && echo 0 || echo 1)"
+printf '%s' '{"machine":"local","comments":[]}' > scratch/fake-inbox.json
+OUT=$(hook_inbox sess-c); RC=$?; ERR=$(cat scratch/cli-err.txt)
+check 'hook: no comments -> silent' "$([ "$RC" -eq 0 ] && [ -z "$OUT" ] && echo 0 || echo 1)"
+OUT=$(printf '{"session_id":"x/../../evil","hook_event_name":"Stop"}' | PATH="$PWD/scratch/fakebin-inbox:$PATH" cli inbox --from-hook 2>scratch/cli-err.txt); RC=$?
+check 'hook: session id cannot escape the shown folder' "$([ "$RC" -eq 0 ] && [ -z "$(find scratch/cli-config/inbox-shown -name '*evil*' ! -name 'x....evil')" ] && [ ! -e scratch/evil ] && echo 0 || echo 1)"
+OUT=$(printf '{"session_id":"s","hook_event_name":"Stop"}' | PATH="$PWD/scratch/fakebin:$PATH" cli inbox --from-hook 2>scratch/cli-err.txt); RC=$?
+check 'hook: board unreachable -> no output (wrapper ignores the exit code)' "$([ "$RC" -ne 0 ] && [ -z "$OUT" ] && echo 0 || echo 1)"
+
 echo "passed $PASS, failed $FAIL"
 [ "$FAIL" -eq 0 ]

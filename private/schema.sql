@@ -77,3 +77,18 @@ CREATE TABLE IF NOT EXISTS settings (
     name  TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+
+-- v3: comments the user adds to a job on the dashboard, for the agent working on it.
+-- An agent acknowledges a comment once it has acted on it; acked_by is the machine.
+CREATE TABLE IF NOT EXISTS comments (
+    id         INTEGER PRIMARY KEY,
+    job_id     INTEGER NOT NULL REFERENCES jobs (id) ON DELETE CASCADE,
+    author     TEXT    NOT NULL,
+    note       TEXT    NOT NULL,
+    created_at INTEGER NOT NULL,
+    acked_at   INTEGER,
+    acked_by   TEXT,
+    CHECK ((acked_at IS NULL) = (acked_by IS NULL))
+);
+CREATE INDEX IF NOT EXISTS comments_job_idx ON comments (job_id, id);
+CREATE INDEX IF NOT EXISTS comments_unacked_idx ON comments (acked_at, job_id);

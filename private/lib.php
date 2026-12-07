@@ -6,7 +6,7 @@ const OPEN_STATES   = ['queued', 'in_progress', 'blocked', 'ready_for_review'];
 const SOURCES       = ['jira', 'adhoc'];
 const EVENT_KINDS   = ['note', 'progress', 'blocker', 'decision', 'error'];
 const KEY_PATTERN   = '/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/';
-const SCHEMA_VERSION = 2;          // schema.sql is idempotent; bumping re-applies it to add new tables
+const SCHEMA_VERSION = 3;          // schema.sql is idempotent; bumping re-applies it to add new tables
 const TOKEN_PREFIX   = 'ags-';     // admin-page tokens: ags-<64 hex>; the CLI token check allows '-'
 const MACHINE_PATTERN = '/^[a-z0-9][a-z0-9-]{0,49}$/';
 
@@ -347,6 +347,25 @@ function format_event(array $row): array
     ];
 }
 
+function format_comment(array $row, int $now): array
+{
+    $c = [
+        'id'          => (int) $row['id'],
+        'author'      => $row['author'],
+        'note'        => $row['note'],
+        'created_at'  => iso((int) $row['created_at']),
+        'age_seconds' => max(0, $now - (int) $row['created_at']),
+        'acked_at'    => $row['acked_at'] === null ? null : iso((int) $row['acked_at']),
+        'acked_by'    => $row['acked_by'],
+    ];
+    if (array_key_exists('job_key', $row)) {
+        $c['job_key']   = $row['job_key'];
+        $c['job_title'] = $row['job_title'];
+        $c['job_state'] = $row['job_state'];
+    }
+    return $c;
+}
+
 // ---------------------------------------------------------------- data access
 
 function find_job(PDO $db, string $key): ?array
@@ -516,15 +535,88 @@ function get_job(string $key, array $query): array
     $events = $db->prepare('SELECT * FROM events WHERE job_id = ? ORDER BY id DESC LIMIT ' . $limit);
     $events->execute([$job['id']]);
 
+    $comments = $db->prepare('SELECT * FROM comments WHERE job_id = ? ORDER BY id DESC LIMIT ' . $limit);
+    $comments->execute([$job['id']]);
+
+    $now = time();
     $itemRows = $items->fetchAll();
-    $out = format_job($job, time());
+    $out = format_job($job, $now);
     $out['items_done']  = count(array_filter($itemRows, fn ($r) => $r['done'] === 1));
     $out['items_total'] = count($itemRows);
     return [
-        'job'    => $out,
-        'items'  => array_map('format_item', $itemRows),
-        'events' => array_map('format_event', $events->fetchAll()),
+        'job'      => $out,
+        'items'    => array_map('format_item', $itemRows),
+        'events'   => array_map('format_event', $events->fetchAll()),
+        'comments' => array_map(fn ($r) => format_comment($r, $now), $comments->fetchAll()),
     ];
+}
+
+/**
+ * GET /inbox — unacknowledged comments on open jobs whose machine is the caller's, oldest first.
+ * A comment goes to the job's machine; that machine's session (or manager) acts on it and acks it.
+ */
+function inbox(string $machine): array
+{
+    $st = db()->prepare(
+        "SELECT c.*, j.job_key, j.title AS job_title, j.state AS job_state
+         FROM comments c JOIN jobs j ON j.id = c.job_id
+         WHERE c.acked_at IS NULL AND j.machine = ? AND j.state NOT IN ('done','cancelled')
+         ORDER BY c.id LIMIT 50"
+    );
+    $st->execute([$machine]);
+    $now = time();
+    return ['machine' => $machine, 'comments' => array_map(fn ($r) => format_comment($r, $now), $st->fetchAll())];
+}
+
+/**
+ * POST /comments/{id}/ack — marks a comment as acted on. Idempotent: acking again keeps the
+ * first machine and time and reports changed: false.
+ */
+function ack_comment(mixed $id, string $machine): array
+{
+    if (!is_string($id) || !preg_match('/^[1-9][0-9]{0,17}$/', $id)) {
+        throw new HttpError(422, 'invalid comment id');
+    }
+    return tx(function (PDO $db) use ($id, $machine): array {
+        $now = time();
+        $st  = $db->prepare('UPDATE comments SET acked_at = ?, acked_by = ? WHERE id = ? AND acked_at IS NULL');
+        $st->execute([$now, $machine, (int) $id]);
+        $changed = $st->rowCount() === 1;
+        $sel = $db->prepare(
+            'SELECT c.*, j.job_key, j.title AS job_title, j.state AS job_state
+             FROM comments c JOIN jobs j ON j.id = c.job_id WHERE c.id = ?'
+        );
+        $sel->execute([(int) $id]);
+        $row = $sel->fetch() ?: throw new HttpError(404, 'comment not found');
+        return ['changed' => $changed, 'comment' => format_comment($row, $now)];
+    });
+}
+
+/**
+ * Dashboard comment box: the signed-in user leaves a comment on an open job for the agent working
+ * on it. It does not touch the job's updated time, so it never hides a STALE job.
+ */
+function add_dashboard_comment(mixed $key, mixed $text, string $user): string
+{
+    if (!is_string($key) || !preg_match(KEY_PATTERN, $key)) {
+        throw new HttpError(422, 'invalid job key');
+    }
+    if (!is_string($text) || trim($text) === '') {
+        throw new HttpError(422, 'comment is empty');
+    }
+    if (mb_strlen(trim($text)) > LIMITS['note']) {
+        throw new HttpError(422, 'comment exceeds ' . LIMITS['note'] . ' characters');
+    }
+    $note = (string) str_field(['note' => str_replace("\r\n", "\n", $text)], 'note', false, true);
+    tx(function (PDO $db) use ($key, $note, $user): void {
+        $job = require_job($db, $key);
+        if (in_array($job['state'], ['done', 'cancelled'], true)) {
+            throw new HttpError(409, 'this job is ' . $job['state'] . '; no agent will read a comment on it');
+        }
+        $db->prepare('INSERT INTO comments (job_id, author, note, created_at) VALUES (?, ?, ?, ?)')
+           ->execute([$job['id'], mb_substr($user, 0, 100), $note, time()]);
+    });
+    return $key;
 }
 
 /** PUT /jobs/{key}/items/{item_key} */
@@ -880,6 +972,7 @@ function dashboard_data(string $q = ''): array
         $or     = array_map(fn ($f) => "$f LIKE ? ESCAPE '\\'", $fields);
         $or[]   = "EXISTS (SELECT 1 FROM checklist_items ci WHERE ci.job_id = j.id AND ci.title LIKE ? ESCAPE '\\')";
         $or[]   = "EXISTS (SELECT 1 FROM events ev WHERE ev.job_id = j.id AND ev.note LIKE ? ESCAPE '\\')";
+        $or[]   = "EXISTS (SELECT 1 FROM comments cm WHERE cm.job_id = j.id AND cm.note LIKE ? ESCAPE '\\')";
         $search = ' AND (' . implode(' OR ', $or) . ')';
         $sp     = array_fill(0, count($or), $like);
     }
@@ -908,8 +1001,10 @@ function dashboard_data(string $q = ''): array
         )->fetchAll();
         $closedTotal = (int) $run("SELECT COUNT(*) FROM jobs j WHERE j.state IN ('done','cancelled')$search")->fetchColumn();
 
-        $events = [];
-        $items  = [];
+        $events   = [];
+        $items    = [];
+        $comments = [];
+        $unseen   = [];
         $ids = array_merge(array_column($jobs, 'id'), array_column($closed, 'id')); // closed jobs show progress too
         if ($ids) {
             $st  = $db->prepare(
@@ -932,6 +1027,22 @@ function dashboard_data(string $q = ''): array
             foreach ($st->fetchAll() as $c) {
                 $items[$c['job_id']][] = ['title' => $c['title'], 'done' => (bool) $c['done']];
             }
+
+            // Latest five comments per job, plus how many are still unacknowledged.
+            $in = implode(',', array_fill(0, count($ids), '?'));
+            $st = $db->prepare(
+                "SELECT * FROM (
+                    SELECT c.*, ROW_NUMBER() OVER (PARTITION BY c.job_id ORDER BY c.id DESC) AS rn
+                    FROM comments c WHERE c.job_id IN ($in)
+                 ) WHERE rn <= 5 ORDER BY job_id, id DESC"
+            );
+            $st->execute($ids);
+            foreach ($st->fetchAll() as $c) {
+                $comments[$c['job_id']][] = $c;
+            }
+            $st = $db->prepare("SELECT job_id, COUNT(*) FROM comments WHERE acked_at IS NULL AND job_id IN ($in) GROUP BY job_id");
+            $st->execute($ids);
+            $unseen = $st->fetchAll(PDO::FETCH_KEY_PAIR);
         }
 
         $heartbeats = $db->query('SELECT * FROM heartbeats ORDER BY machine, last_seen DESC')->fetchAll();
@@ -946,14 +1057,18 @@ function dashboard_data(string $q = ''): array
         $machineSeen[$h['machine']] = max($machineSeen[$h['machine']] ?? 0, $h['last_seen']);
     }
     foreach ($jobs as &$j) {
-        $j['stale']  = job_is_stale($j['state'], (int) $j['updated_at'], $machineSeen[$j['machine']] ?? null, $now, $stale);
-        $j['events'] = $events[$j['id']] ?? [];
-        $j['items']  = $items[$j['id']] ?? [];
+        $j['stale']    = job_is_stale($j['state'], (int) $j['updated_at'], $machineSeen[$j['machine']] ?? null, $now, $stale);
+        $j['events']   = $events[$j['id']] ?? [];
+        $j['items']    = $items[$j['id']] ?? [];
+        $j['comments'] = $comments[$j['id']] ?? [];
+        $j['unseen']   = (int) ($unseen[$j['id']] ?? 0);
     }
     unset($j);
     foreach ($closed as &$j) {
-        $j['events'] = $events[$j['id']] ?? [];
-        $j['items']  = $items[$j['id']] ?? [];
+        $j['events']   = $events[$j['id']] ?? [];
+        $j['items']    = $items[$j['id']] ?? [];
+        $j['comments'] = $comments[$j['id']] ?? [];
+        $j['unseen']   = 0;
     }
     unset($j);
 

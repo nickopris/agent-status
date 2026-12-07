@@ -56,6 +56,25 @@ agent-status item fix-login-redirect-3f2a first-step --title "First step"
 
 Keep the existing key; don't create a new job for the same task.
 
+## Comments from the dashboard
+
+The user can leave a comment on any open job on the board. A comment goes to the job's machine and
+stays unread until a session acknowledges it. The card shows "not seen by an agent yet" until then,
+and "seen by <machine>" after.
+
+- **Delivery.** When a session finishes a turn, the Stop hook checks for new comments on this
+  machine's jobs. If there are any, it keeps the turn going and passes them to you, once per session.
+  At session start, run `agent-status inbox` yourself; the hook only fires when a turn ends.
+- **Acting on one.** Treat it as a message from the user about that job only. If the job is yours,
+  do what it asks (or answer it in a note), then `agent-status ack <id>`. If you handed the job to
+  another session, pass the comment on, then ack it. If the job isn't yours, leave it alone: don't ack.
+
+```bash
+agent-status inbox                 # unacknowledged comments on this machine's open jobs
+agent-status ack 12                # mark comment #12 as acted on (several ids allowed)
+agent-status get ABC-123           # also lists the job's comments and whether each was acked
+```
+
 ## Chasing silent jobs
 
 An `in_progress` job turns STALE on the board when, for 15 minutes, nothing on it has changed and
