@@ -89,6 +89,17 @@ req GET "/jobs/$KEY?events=2";                        expect 'events limit' 200 
 req GET "/jobs/$KEY" '' "$HDR_LOCAL"
 expect 'auto events cover state changes' 200 '[.events[].note] | any(test("blocked — Need API creds")) and any(test("blocked → in_progress"))'
 
+req PUT "/jobs/$KEY" '{"jira":["ABC-12","ABC-7","ABC-12"]}'
+expect 'jira list set, deduped, order kept' 200 '.changed and .job.jira == ["ABC-12","ABC-7"]'
+req PUT "/jobs/$KEY" '{"jira":["ABC-12","ABC-7"]}';   expect 'same jira list is a no-op' 200 '.changed | not'
+req PUT "/jobs/$KEY" '{"jira":["ABC-7","ABC-12","XY-1"]}'; expect 'jira list replaced, new order' 200 '.job.jira == ["ABC-7","ABC-12","XY-1"]'
+req PUT "/jobs/$KEY" '{"jira":"ABC-1"}';              expect 'jira not a list -> 422' 422
+req PUT "/jobs/$KEY" '{"jira":["abc-1"]}';            expect 'bad jira key -> 422' 422
+req GET "/jobs/$KEY";                                 expect 'get shows jira, change logged' 200 '.job.jira == ["ABC-7","ABC-12","XY-1"] and (.events[0].note == "jira: ABC-7, ABC-12, XY-1")'
+req GET '/jobs';                                      expect 'list shows jira' 200 "(.jobs | map(select(.key == \"$KEY\")) | .[0].jira | length) == 3"
+req PUT "/jobs/$KEY" '{"jira":[]}';                   expect 'jira [] clears' 200 '.job.jira == []'
+req PUT "/jobs/$KEY" '{"jira":["ABC-7","ABC-12"]}';   expect 'jira set again' 200 '.job.jira == ["ABC-7","ABC-12"]'
+
 req GET '/jobs'
 expect 'list open has counts' 200 "(.jobs | map(select(.key == \"$KEY\")) | .[0] | .items_done == 1 and .items_total == 2)"
 req GET '/jobs?state=done';                           expect 'list done excludes job' 200 "(.jobs | map(.key) | index(\"$KEY\")) == null"

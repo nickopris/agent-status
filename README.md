@@ -30,7 +30,7 @@ All endpoints are JSON and require `X-Agent-Token`. The machine name is taken fr
 
 | Method & path | Purpose |
 |---|---|
-| `PUT /jobs/{key}` | Upsert (partial, idempotent; `title` required on create) |
+| `PUT /jobs/{key}` | Upsert (partial, idempotent; `title` required on create). `jira`: list of Jira keys the job covers, replaces the list (`[]` clears) |
 | `GET /jobs?state=open\|all\|<state>&mine=1` | List with checklist done/total |
 | `GET /jobs/{key}?events=N` | Job, checklist, recent events and dashboard comments |
 | `PUT /jobs/{key}/items/{item_key}` | Upsert checklist item (`title`, `done`, `position`) |
@@ -51,10 +51,10 @@ Server-rendered, behind web-server basic auth. Jobs are ordered blocked first, t
 
 - **Machines** (top bar) lists machines that have sent a heartbeat. A configured but never-connected machine stays hidden.
 - **New job** opens a form with title, description and machine. The job is created as `queued` with manager `dashboard`. Agents list queued jobs for their machine at session start and ask you before picking one up (see the client rules).
-- **Cards** other than blocked ones are collapsed to a fixed height; click to open. Clicking a job or Jira ID copies it (`copy.js`, the page's only script). Only the **JIRA** label links to the issue.
+- **Cards** other than blocked ones are collapsed to a fixed height; click to open. Every card shows its job key, which copies on click, so you can name the job to an agent. Each Jira ticket the job covers gets a chip: **JIRA** opens the issue, and the ID copies the issue URL (`copy.js`, the page's only script). Links use `jira_browse_url` from the config, or the base of any job URL that is a Jira issue link. The footer shows how long the job has taken (hourglass: open jobs count to now, finished ones to their last update) and when it was last updated (clock); a speech bubble counts unseen comments. Only the **JIRA** label links to the issue.
 - **Search** (`?q=`) matches any text on a card: key, title, description, blocked reason, manager, machine, URL, checklist items and every note, including done and cancelled jobs.
 - **✓ Mark done** on a Ready for review card moves the job to `done` and records who accepted it. Telling the agent still works too.
-- **+ Comment for the agent** on an open card sends a message about that job to the agent working on it (auto-refresh pauses while you type). The comment goes to the job's machine. A Stop hook hands it to a session there when that session next finishes a turn, and the agent acknowledges it once it has acted on it. The card shows "not seen by an agent yet" until then, then "✓ seen by <machine>". A collapsed card shows how many comments are unseen. Comments don't change the job's updated time, so they never hide a STALE job.
+- **+ Comment for the agent** on an open card sends a message about that job to the agent working on it (auto-refresh pauses while you type). The comment goes to the job's machine. A Stop hook hands it to a session there when that session next finishes a turn, and the agent acknowledges it once it has acted on it. The card shows "not seen by an agent yet" until then, then "✓ seen by <machine>". A collapsed card shows how many comments are unseen ("1 unseen"). Comments don't change the job's updated time, so they never hide a STALE job.
 - **Closed jobs** show their checklist progress; expand a row for its summary, checklist and notes.
 
 Because the browser sends the basic-auth login with any request, every dashboard POST must be same-origin (`Sec-Fetch-Site` or `Origin`) and carry a signed form token. The signing key is `dashboard_form_secret` if set, otherwise a random secret generated once and stored in the database.
@@ -111,11 +111,11 @@ bash client/tests/install-test.sh
 ```
 
 Expected results:
-- API smoke suite: 47 checks. Leaves one `SMOKE-*` job behind.
+- API smoke suite: 56 checks. Leaves one `SMOKE-*` job behind.
 - `request_path` routing (PATH_INFO and REQUEST_URI fallback): 10 checks
-- dashboard: New job, Mark done, search, card details and comments: 74 checks. Leaves a few `*-test-*` jobs behind.
+- dashboard: New job, Mark done, search, card details, Jira chips and comments: 79 checks. Leaves a few `*-test-*` jobs behind.
 - admin: token generation, API auth, revoke, closed-job details: 29 checks
-- CLI under macOS `/bin/bash` 3.2: 64 checks
+- CLI under macOS `/bin/bash` 3.2: 69 checks
 - installer, using a scratch Claude home: 36 checks
 
 The smoke suite can also run against a deployed site:

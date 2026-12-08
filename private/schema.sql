@@ -92,3 +92,12 @@ CREATE TABLE IF NOT EXISTS comments (
 );
 CREATE INDEX IF NOT EXISTS comments_job_idx ON comments (job_id, id);
 CREATE INDEX IF NOT EXISTS comments_unacked_idx ON comments (acked_at, job_id);
+
+-- v4: Jira tickets a job works on. The job keeps its own key; it can reference several tickets.
+CREATE TABLE IF NOT EXISTS job_jira (
+    job_id   INTEGER NOT NULL REFERENCES jobs (id) ON DELETE CASCADE,
+    jira_key TEXT    NOT NULL,
+    position INTEGER NOT NULL,
+    PRIMARY KEY (job_id, jira_key)
+);
+CREATE INDEX IF NOT EXISTS job_jira_key_idx ON job_jira (jira_key);

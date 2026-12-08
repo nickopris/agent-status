@@ -6,7 +6,11 @@ const OPEN_STATES   = ['queued', 'in_progress', 'blocked', 'ready_for_review'];
 const SOURCES       = ['jira', 'adhoc'];
 const EVENT_KINDS   = ['note', 'progress', 'blocker', 'decision', 'error'];
 const KEY_PATTERN   = '/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/';
-const SCHEMA_VERSION = 3;          // schema.sql is idempotent; bumping re-applies it to add new tables
+const SCHEMA_VERSION = 4;          // schema.sql is idempotent; bumping re-applies it to add new tables
+const JIRA_KEY_PATTERN = '/^[A-Z][A-Z0-9_]+-[1-9][0-9]{0,9}$/';
+const JIRA_MAX = 20;               // Jira tickets per job
+// Selects a job's Jira tickets as "position:KEY ..." (sorted in PHP: GROUP_CONCAT order is not guaranteed).
+const JIRA_SQL = "(SELECT GROUP_CONCAT(jj.position || ':' || jj.jira_key, ' ') FROM job_jira jj WHERE jj.job_id = j.id) AS jira_keys";
 const TOKEN_PREFIX   = 'ags-';     // admin-page tokens: ags-<64 hex>; the CLI token check allows '-'
 const MACHINE_PATTERN = '/^[a-z0-9][a-z0-9-]{0,49}$/';
 
@@ -300,6 +304,43 @@ function url_field(array $body): ?string
     return $url;
 }
 
+/** body['jira']: a list of Jira keys (replaces the job's list; [] clears it). Deduplicated, order kept. */
+function jira_field(array $body): array
+{
+    $v = $body['jira'];
+    if (!is_array($v) || !array_is_list($v)) {
+        throw new HttpError(422, 'jira must be a list of Jira issue keys, e.g. ["ABC-123"]');
+    }
+    $out = [];
+    foreach ($v as $k) {
+        if (!is_string($k) || !preg_match(JIRA_KEY_PATTERN, $k)) {
+            throw new HttpError(422, 'jira keys look like ABC-123 (upper-case project, dash, number)');
+        }
+        if (!in_array($k, $out, true)) {
+            $out[] = $k;
+        }
+    }
+    if (count($out) > JIRA_MAX) {
+        throw new HttpError(422, 'at most ' . JIRA_MAX . ' jira keys per job');
+    }
+    return $out;
+}
+
+/** Parses JIRA_SQL's "position:KEY ..." into an ordered list of keys. */
+function jira_list(?string $raw): array
+{
+    if ($raw === null || $raw === '') {
+        return [];
+    }
+    $pairs = [];
+    foreach (explode(' ', $raw) as $p) {
+        [$pos, $key] = explode(':', $p, 2);
+        $pairs[$key] = (int) $pos;
+    }
+    asort($pairs);
+    return array_keys($pairs);
+}
+
 // ---------------------------------------------------------------- formatting
 
 function format_job(array $row, int $now): array
@@ -310,6 +351,7 @@ function format_job(array $row, int $now): array
         'state'          => $row['state'],
         'source'         => $row['source'],
         'url'            => $row['url'],
+        'jira'           => jira_list($row['jira_keys'] ?? null),
         'summary'        => $row['summary'],
         'blocked_reason' => $row['blocked_reason'],
         'machine'        => $row['machine'],
@@ -370,7 +412,7 @@ function format_comment(array $row, int $now): array
 
 function find_job(PDO $db, string $key): ?array
 {
-    $st = $db->prepare('SELECT * FROM jobs WHERE job_key = ?');
+    $st = $db->prepare('SELECT j.*, ' . JIRA_SQL . ' FROM jobs j WHERE j.job_key = ?');
     $st->execute([$key]);
     return $st->fetch() ?: null;
 }
@@ -406,7 +448,8 @@ function state_event(string $from, string $to, ?string $reason): array
 /** PUT /jobs/{key}. Returns [status, payload]. */
 function upsert_job(string $key, array $body, string $machine): array
 {
-    reject_unknown($body, ['title', 'state', 'source', 'url', 'summary', 'blocked_reason', 'manager']);
+    reject_unknown($body, ['title', 'state', 'source', 'url', 'jira', 'summary', 'blocked_reason', 'manager']);
+    $jira = array_key_exists('jira', $body) ? jira_field($body) : null;
     $in = [];
     if (array_key_exists('title', $body))          $in['title'] = str_field($body, 'title', false);
     if (array_key_exists('state', $body))          $in['state'] = enum_field($body, 'state', STATES);
@@ -416,9 +459,22 @@ function upsert_job(string $key, array $body, string $machine): array
     if (array_key_exists('blocked_reason', $body)) $in['blocked_reason'] = str_field($body, 'blocked_reason', true, true);
     if (array_key_exists('manager', $body))        $in['manager'] = str_field($body, 'manager');
 
-    return tx(function (PDO $db) use ($key, $in, $machine): array {
+    return tx(function (PDO $db) use ($key, $in, $jira, $machine): array {
         $now = time();
         $job = find_job($db, $key);
+        // Replaces the job's Jira list; logs the change. Returns true when it changed.
+        $setJira = function (int $id, array $before) use ($db, $jira, $machine, $now): bool {
+            if ($jira === null || $jira === $before) {
+                return false;
+            }
+            $db->prepare('DELETE FROM job_jira WHERE job_id = ?')->execute([$id]);
+            $ins = $db->prepare('INSERT INTO job_jira (job_id, jira_key, position) VALUES (?, ?, ?)');
+            foreach ($jira as $i => $k) {
+                $ins->execute([$id, $k, $i]);
+            }
+            add_event($db, $id, $machine, 'note', 'jira: ' . ($jira ? implode(', ', $jira) : 'none'), $now);
+            return true;
+        };
 
         if ($job === null) {
             if (!isset($in['title'])) {
@@ -445,6 +501,7 @@ function upsert_job(string $key, array $body, string $machine): array
             $id = (int) $db->lastInsertId();
             [$kind, $note] = state_event('new', $state, $reason);
             add_event($db, $id, $machine, $kind, $note, $now);
+            $setJira($id, []);
             return [201, ['created' => true, 'changed' => true, 'job' => format_job(find_job($db, $key), $now)]];
         }
 
@@ -468,7 +525,12 @@ function upsert_job(string $key, array $body, string $machine): array
         $new = array_merge($old, $in, ['state' => $newState, 'blocked_reason' => $reason, 'machine' => $machine]);
         $fields  = ['title', 'state', 'source', 'url', 'summary', 'blocked_reason', 'machine', 'manager'];
         $changed = array_filter($fields, fn ($f) => $new[$f] !== $old[$f]);
+        $jiraChanged = $setJira((int) $old['id'], jira_list($old['jira_keys']));
         if (!$changed) {
+            if ($jiraChanged) {
+                touch_job($db, (int) $old['id'], $now);
+                return [200, ['created' => false, 'changed' => true, 'job' => format_job(find_job($db, $key), $now)]];
+            }
             return [200, ['created' => false, 'changed' => false, 'job' => format_job($old, $now)]];
         }
 
@@ -512,7 +574,7 @@ function list_jobs(array $query, string $machine): array
         $where[]  = 'j.machine = ?';
         $params[] = $machine;
     }
-    $sql = 'SELECT j.*, COUNT(c.id) AS items_total, COALESCE(SUM(c.done), 0) AS items_done
+    $sql = 'SELECT j.*, ' . JIRA_SQL . ', COUNT(c.id) AS items_total, COALESCE(SUM(c.done), 0) AS items_done
             FROM jobs j LEFT JOIN checklist_items c ON c.job_id = j.id'
          . ($where ? ' WHERE ' . implode(' AND ', $where) : '')
          . ' GROUP BY j.id ORDER BY j.updated_at DESC, j.id DESC LIMIT 500';
@@ -973,6 +1035,7 @@ function dashboard_data(string $q = ''): array
         $or[]   = "EXISTS (SELECT 1 FROM checklist_items ci WHERE ci.job_id = j.id AND ci.title LIKE ? ESCAPE '\\')";
         $or[]   = "EXISTS (SELECT 1 FROM events ev WHERE ev.job_id = j.id AND ev.note LIKE ? ESCAPE '\\')";
         $or[]   = "EXISTS (SELECT 1 FROM comments cm WHERE cm.job_id = j.id AND cm.note LIKE ? ESCAPE '\\')";
+        $or[]   = "EXISTS (SELECT 1 FROM job_jira jq WHERE jq.job_id = j.id AND jq.jira_key LIKE ? ESCAPE '\\')";
         $search = ' AND (' . implode(' OR ', $or) . ')';
         $sp     = array_fill(0, count($or), $like);
     }
@@ -985,7 +1048,7 @@ function dashboard_data(string $q = ''): array
     $db->exec('BEGIN'); // snapshot so jobs, events and heartbeats agree
     try {
         $jobs = $run(
-            "SELECT j.*, COUNT(c.id) AS items_total, COALESCE(SUM(c.done), 0) AS items_done
+            "SELECT j.*, " . JIRA_SQL . ", COUNT(c.id) AS items_total, COALESCE(SUM(c.done), 0) AS items_done
              FROM jobs j LEFT JOIN checklist_items c ON c.job_id = j.id
              WHERE j.state IN ('blocked','ready_for_review','in_progress','queued')$search
              GROUP BY j.id
@@ -994,7 +1057,7 @@ function dashboard_data(string $q = ''): array
         )->fetchAll();
 
         $closed = $run(
-            "SELECT j.*, COUNT(c.id) AS items_total, COALESCE(SUM(c.done), 0) AS items_done
+            "SELECT j.*, " . JIRA_SQL . ", COUNT(c.id) AS items_total, COALESCE(SUM(c.done), 0) AS items_done
              FROM jobs j LEFT JOIN checklist_items c ON c.job_id = j.id
              WHERE j.state IN ('done','cancelled')$search
              GROUP BY j.id ORDER BY j.updated_at DESC, j.id DESC LIMIT 50"
@@ -1046,6 +1109,18 @@ function dashboard_data(string $q = ''): array
         }
 
         $heartbeats = $db->query('SELECT * FROM heartbeats ORDER BY machine, last_seen DESC')->fetchAll();
+
+        // Base for Jira links: config, else learnt from the latest job URL that is a Jira issue link.
+        $jiraBase = (string) (config()['jira_browse_url'] ?? '');
+        if ($jiraBase === '') {
+            $urls = $db->query("SELECT url FROM jobs WHERE url LIKE '%/browse/%' ORDER BY updated_at DESC LIMIT 20")->fetchAll(PDO::FETCH_COLUMN);
+            foreach ($urls as $u) {
+                if (preg_match('#^(https?://[^\s]+/browse/)[A-Z][A-Z0-9_]+-[1-9][0-9]*(?:[/?\#]|$)#', (string) $u, $m)) {
+                    $jiraBase = $m[1];
+                    break;
+                }
+            }
+        }
         $db->exec('COMMIT');
     } catch (Throwable $e) {
         rollback($db);
@@ -1085,6 +1160,7 @@ function dashboard_data(string $q = ''): array
         'closed_total' => $closedTotal,
         'heartbeats'   => $byMachine,
         'machine_seen' => $machineSeen,
+        'jira_base'    => $jiraBase,
     ];
 }
 

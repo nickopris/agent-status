@@ -52,7 +52,7 @@ The installer refuses to overwrite a real (non-symlink) `~/.claude/skills/agent-
 
 | Command | Purpose |
 |---|---|
-| `upsert KEY --title T [--state S] [--source jira\|adhoc] [--url U] [--summary S] [--reason R] [--manager M]` | Create or partially update a job. Repeating the same call changes nothing. |
+| `upsert KEY --title T [--state S] [--source jira\|adhoc] [--url U] [--jira ABC-1,ABC-2] [--summary S] [--reason R] [--manager M]` | Create or partially update a job. Repeating the same call changes nothing. `--jira` sets the Jira tickets the job covers (replaces the list; `''` clears). |
 | `get KEY [--events N]` | Job, checklist, recent events and dashboard comments (reloads state after a restart). |
 | `list [--state open\|all\|STATE] [--mine]` | Jobs with checklist counts. `--mine` shows jobs last updated by this machine. |
 | `item KEY ITEM_KEY [--title T] [--done\|--undone] [--position N]` | Create or update a checklist item. |

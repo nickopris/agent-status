@@ -16,6 +16,9 @@ return [
     'heartbeat_retention_days' => 7,
     'dashboard_require_remote_user' => true, // dashboard refuses to render unless the web server authenticated the request
     'events_default_limit'     => 20,
+    // Optional. Links Jira keys on the dashboard: base URL + key, e.g. 'https://example.atlassian.net/browse/'.
+    // Empty = taken from any job whose URL is a Jira issue link (…/browse/KEY).
+    'jira_browse_url'          => '',
     'display_timezone'         => 'UTC',  // dashboard clock times, any PHP timezone (e.g. Europe/Berlin); data is stored in UTC
     // Optional. Signs the dashboard form tokens. Empty = a random secret generated once and kept
     // in the database (settings table), so no setup is needed. Set one (openssl rand -hex 32) to override.

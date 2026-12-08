@@ -118,9 +118,11 @@ function age(int $seconds): string
     };
 }
 
-function when(int $ts, int $now): string
+// $short drops " ago" where a clock icon already says it (card footers); the title has the date.
+function when(int $ts, int $now, bool $short = false): string
 {
-    return '<time datetime="' . h(iso($ts)) . '" title="' . h(date('Y-m-d H:i:s T', $ts)) . '">' . h(age($now - $ts)) . ' ago</time>';
+    $title = ($short ? 'Updated ' . age($now - $ts) . ' ago, ' : '') . date('Y-m-d H:i:s T', $ts);
+    return '<time datetime="' . h(iso($ts)) . '" title="' . h($title) . '">' . h(age($now - $ts)) . ($short ? '' : ' ago') . '</time>';
 }
 
 // Clock icon in place of the word "updated" (inline SVG, follows the text colour).
@@ -129,6 +131,54 @@ function clock_icon(): string
     return '<svg class="clock" viewBox="0 0 16 16" width="12" height="12" role="img" aria-label="updated">'
         . '<circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.5"/>'
         . '<path d="M8 4.5V8l2.5 1.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>';
+}
+
+// How long a job has taken: from creation to now while it is open, to its last update once it
+// is ready for review or closed. Hourglass icon; the title spells it out.
+function duration(array $j, int $now): string
+{
+    $created = (int) $j['created_at'];
+    $running = in_array($j['state'], ['queued', 'in_progress', 'blocked'], true);
+    $end     = $running ? $now : (int) $j['updated_at'];
+    $len     = age($end - $created);
+    $title   = ($running ? 'Open for ' . $len . ', since it was created ' : 'Took ' . $len . ', from creation ')
+             . date('Y-m-d H:i T', $created) . ($running ? '' : ' to its last update ' . date('Y-m-d H:i T', $end));
+    return '<span class="duration" title="' . h($title) . '">'
+        . '<svg class="icon" viewBox="0 0 16 16" width="12" height="12" role="img" aria-label="duration">'
+        . '<path d="M4 1.75h8M4 14.25h8M5 2v2.5L8 8l3-3.5V2M5 14v-2.5L8 8l3 3.5V14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+        . h($len) . '</span>';
+}
+
+// Speech bubble with the number of comments no agent has acknowledged yet.
+function unseen_badge(int $n, string $href): string
+{
+    $label = $n . ' unseen comment' . ($n === 1 ? '' : 's') . ' (no agent has acknowledged ' . ($n === 1 ? 'it' : 'them') . ' yet)';
+    return '<a class="unseen-count" href="' . h($href) . '" title="' . h($label) . '" aria-label="' . h($label) . '">'
+        . '<svg class="icon" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">'
+        . '<path d="M2.5 3.5h11v7.5H7l-3 2.5V11H2.5z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>'
+        . $n . '</a>';
+}
+
+// State badge. Ready for review is an eye icon (the word is in the title and for screen readers).
+function state_badge(string $state): string
+{
+    $label = state_label($state);
+    if ($state === 'ready_for_review') {
+        return '<span class="badge icon-badge s-ready_for_review" title="' . h($label) . '" aria-label="' . h($label) . '" role="img">'
+            . '<svg class="icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">'
+            . '<path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>'
+            . '<circle cx="8" cy="8" r="2" fill="currentColor"/></svg></span>';
+    }
+    return '<span class="badge s-' . h($state) . '">' . h($label) . '</span>';
+}
+
+// Expand/collapse control: a chevron only; the title and screen-reader text say what it does.
+function toggle_icon(bool $open): string
+{
+    $label = $open ? 'Show less' : 'Show more';
+    return '<svg class="icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">'
+        . '<path d="' . ($open ? 'M4 10l4-4 4 4' : 'M4 6l4 4 4-4') . '" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+        . '<span class="sr-only">' . $label . '</span>';
 }
 
 function state_label(string $state): string
@@ -154,9 +204,11 @@ function session_table(array $sessions, int $now): string
 
 // A job or issue ID that copies itself on click (copy.js). Without the script, one click
 // still selects the whole ID (user-select: all) for Cmd/Ctrl+C.
-function copy_id(string $id): string
+// Shows $id; a click copies $copy (the ID itself unless given, e.g. the issue URL).
+function copy_id(string $id, ?string $copy = null): string
 {
-    return '<span class="copy" data-copy="' . h($id) . '" role="button" tabindex="0" title="Click to copy ' . h($id) . '">' . h($id) . '</span>';
+    $copy ??= $id;
+    return '<span class="copy" data-copy="' . h($copy) . '" role="button" tabindex="0" title="Click to copy ' . h($copy) . '">' . h($id) . '</span>';
 }
 
 function valid_link(array $j): bool
@@ -164,14 +216,57 @@ function valid_link(array $j): bool
     return (string) $j['url'] !== '' && preg_match('#^https?://#i', (string) $j['url']) === 1;
 }
 
-// Job key: copies on click. The job's link opens from the JIRA label; a non-Jira link gets a small ↗.
+// Job key: always shown, copies on click, so a job can be named to an agent. The job's link
+// gets a small ↗ unless it is one of the job's Jira issues (those open from their JIRA label).
 function key_link(array $j): string
 {
-    $out = copy_id((string) $j['job_key']);
-    if (valid_link($j) && jira_id($j) === null) {
-        $out .= ' <a class="ext" href="' . h($j['url']) . '" rel="noopener noreferrer" target="_blank" title="Open the job link">↗</a>';
+    $out = '<span class="mono key">' . copy_id((string) $j['job_key']);
+    $url = (string) $j['url'];
+    $isIssue = false;
+    foreach (jira_ids($j) as $id) {
+        $isIssue = $isIssue || jira_url_in_job($j, $id);
     }
-    return $out;
+    if (valid_link($j) && !$isIssue) {
+        $out .= ' <a class="ext" href="' . h($url) . '" rel="noopener noreferrer" target="_blank" title="Open the job link">↗</a>';
+    }
+    return $out . '</span>';
+}
+
+// Base URL for Jira links: jira_browse_url from config, else learnt from any job whose URL is a
+// Jira issue link (…/browse/KEY). Set once per page from the loaded jobs.
+function jira_base(?string $set = null): ?string
+{
+    static $base = null;
+    if ($set !== null) {
+        $base = $set === '' ? null : $set;
+    }
+    return $base;
+}
+
+// The job's Jira tickets: the list agents set (--jira), else, for older jobs, the one Jira key
+// found in the job key or URL.
+function jira_ids(array $j): array
+{
+    $list = jira_list($j['jira_keys'] ?? null);
+    if ($list) {
+        return $list;
+    }
+    $id = jira_id($j);
+    return $id === null ? [] : [$id];
+}
+
+function jira_url_in_job(array $j, string $id): bool
+{
+    return valid_link($j) && preg_match('#/browse/' . preg_quote($id, '#') . '(?:[/?\#]|$)|[?&]selectedIssue=' . preg_quote($id, '#') . '(?:&|$)#', (string) $j['url']) === 1;
+}
+
+function jira_url(array $j, string $id): ?string
+{
+    if (jira_url_in_job($j, $id)) {
+        return (string) $j['url'];
+    }
+    $base = jira_base();
+    return $base === null ? null : $base . rawurlencode($id);
 }
 
 // The Jira issue key for a job, if there is one: the job key itself when it is
@@ -192,26 +287,24 @@ function jira_id(array $j): ?string
     return null;
 }
 
-// Jira chip: the "JIRA" label links to the issue (when the job URL is the issue, or when the
-// chip stands in for the key and so carries its link); the ID copies on click.
-function jira_chip(array $j): string
+// Jira chips, one per ticket: the "JIRA" label opens the issue; the ID copies the issue URL
+// (the bare ID when no URL is known).
+function jira_chips(array $j): string
 {
-    $id = jira_id($j);
-    if ($id === null) {
-        return '';
+    $out = '';
+    foreach (jira_ids($j) as $id) {
+        $url = jira_url($j, $id);
+        $tag = $url !== null
+            ? '<a class="jira-tag" href="' . h($url) . '" rel="noopener noreferrer" target="_blank" title="Open ' . h($id) . ' in Jira">Jira</a>'
+            : '<span class="jira-tag" title="Jira issue">Jira</span>';
+        $out .= '<span class="jira">' . $tag . copy_id($id, $url) . '</span>';
     }
-    $url = (string) $j['url'];
-    if (valid_link($j) && (str_contains($url, $id) || $id === $j['job_key'])) {
-        $title = str_contains($url, $id) ? 'Open ' . h($id) . ' in Jira' : 'Open the job link';
-        $tag = '<a class="jira-tag" href="' . h($url) . '" rel="noopener noreferrer" target="_blank" title="' . $title . '">Jira</a>';
-    } else {
-        $tag = '<span class="jira-tag" title="Jira issue">Jira</span>';
-    }
-    return '<span class="jira">' . $tag . copy_id($id) . '</span>';
+    return $out;
 }
 
 $now     = $d['now'];
 $jobs    = $d['jobs'];
+jira_base($d['jira_base']);
 $groups  = ['blocked' => 'Blocked', 'ready_for_review' => 'Ready for review', 'in_progress' => 'In progress', 'queued' => 'Queued'];
 $counts  = array_count_values(array_column($jobs, 'state'));
 $staleN  = count(array_filter($jobs, fn ($j) => $j['stale']));
@@ -300,7 +393,7 @@ sort($machines);
 <meta name="robots" content="noindex, nofollow">
 <title><?= ($counts['blocked'] ?? 0) ? '(' . (int) $counts['blocked'] . ' blocked) ' : '' ?>Agent Status</title>
 <link rel="icon" type="image/svg+xml" href="<?= ($counts['blocked'] ?? 0) ? 'favicon-blocked.svg?v=1' : 'favicon.svg?v=1' ?>">
-<link rel="stylesheet" href="style.css?v=16">
+<link rel="stylesheet" href="style.css?v=20">
 <script src="copy.js?v=1" defer></script>
 </head>
 <body>
@@ -430,7 +523,7 @@ sort($machines);
                  aria-expanded="<?= $isOpen ? 'true' : 'false' ?>"><?= h($j['title']) ?></a><?php else: ?><?= h($j['title']) ?><?php endif ?></h3>
           <div class="badges">
             <?php if ($j['stale']): ?><span class="badge stale" title="No update to this job and no heartbeat from <?= h($j['machine']) ?> for over <?= h(age($d['stale_after'])) ?>">STALE</span><?php endif ?>
-            <span class="badge s-<?= h($j['state']) ?>"><?= h(state_label($j['state'])) ?></span>
+            <?= state_badge($j['state']) ?>
           </div>
         </header>
 
@@ -439,11 +532,9 @@ sort($machines);
         <?php endif ?>
 
         <p class="meta">
-          <?php $jid = jira_id($j); ?>
-          <?php if ($jid !== null): ?><?= jira_chip($j) ?><?php endif ?>
-          <?php if ($jid !== $j['job_key']): ?><span class="mono key"><?= key_link($j) ?></span><?php endif ?>
+          <?= key_link($j) ?><?= jira_chips($j) ?>
           <span><?= h($j['machine']) ?><?= $j['manager'] ? ' / ' . h($j['manager']) : '' ?></span>
-          <?php if (!$collapsible): ?><span class="age"><?= clock_icon() ?><?= when($j['updated_at'], $now) ?></span><?php endif ?>
+          <?php if (!$collapsible): ?><?= duration($j, $now) ?><span class="age"><?= clock_icon() ?><?= when($j['updated_at'], $now) ?></span><?php endif ?>
         </p>
 
         <?php if ($j['items_total'] > 0): ?>
@@ -524,11 +615,11 @@ sort($machines);
 
         <?php if ($collapsible): ?>
           <div class="card-foot">
-            <a class="toggle" href="<?= h($toggleUrl($j['job_key'])) ?>"><?= $isOpen ? '▴ Show less' : '▾ Show more' ?></a>
+            <a class="toggle" href="<?= h($toggleUrl($j['job_key'])) ?>" title="<?= $isOpen ? 'Show less' : 'Show more' ?>" aria-expanded="<?= $isOpen ? 'true' : 'false' ?>"><?= toggle_icon($isOpen) ?></a>
             <?php if ($j['unseen'] > 0 && !$isOpen): ?>
-              <a class="unseen-count" href="<?= h($toggleUrl($j['job_key'])) ?>" title="Comments no agent has acknowledged yet"><?= (int) $j['unseen'] ?> unseen comment<?= $j['unseen'] === 1 ? '' : 's' ?></a>
+              <?= unseen_badge((int) $j['unseen'], $toggleUrl($j['job_key'])) ?>
             <?php endif ?>
-            <span class="foot-age age"><?= clock_icon() ?><?= when($j['updated_at'], $now) ?></span>
+            <span class="foot-times"><?= duration($j, $now) ?><span class="age"><?= clock_icon() ?><?= when($j['updated_at'], $now, true) ?></span></span>
             <?php if ($j['state'] === 'ready_for_review'): ?>
               <form class="done-form" method="post" action="<?= h($boardUrl) ?>">
                 <input type="hidden" name="token" value="<?= h($formToken) ?>">
@@ -553,13 +644,13 @@ sort($machines);
   <details class="closed"<?= $filter === 'closed' || $q !== '' || $closedOpen ? ' open' : '' ?>>
     <summary>Done &amp; cancelled <span class="count"><?= (int) $d['closed_total'] ?></span><?= $d['closed_total'] > count($d['closed']) ? ' <span class="note">(latest ' . count($d['closed']) . ')</span>' : '' ?></summary>
     <table>
-      <thead><tr><th>Key</th><th>Title</th><th>State</th><th>Machine</th><th>Checklist</th><th>Updated</th></tr></thead>
+      <thead><tr><th>Key</th><th>Title</th><th>State</th><th>Machine</th><th>Checklist</th><th>Took</th><th>Updated</th></tr></thead>
       <tbody>
       <?php foreach ($d['closed'] as $j):
           $rowOpen = in_array($j['job_key'], $open, true);
       ?>
         <tr id="j-<?= h($j['job_key']) ?>" class="closed-row<?= $rowOpen ? ' is-open' : '' ?>">
-          <td class="mono"><?= jira_id($j) === $j['job_key'] ? jira_chip($j) : key_link($j) . (jira_id($j) !== null ? ' ' . jira_chip($j) : '') ?></td>
+          <td class="mono keys"><?= key_link($j) ?><?= jira_chips($j) ?></td>
           <td><a class="expand" href="<?= h($toggleUrl($j['job_key'])) ?>" aria-expanded="<?= $rowOpen ? 'true' : 'false' ?>"><span class="caret" aria-hidden="true"><?= $rowOpen ? '▾' : '▸' ?></span> <?= h($j['title']) ?></a></td>
           <td><span class="badge s-<?= h($j['state']) ?>"><?= h(state_label($j['state'])) ?></span></td>
           <td><?= h($j['machine']) ?></td>
@@ -572,11 +663,12 @@ sort($machines);
               </span>
             <?php else: ?><span class="muted">no checklist</span><?php endif ?>
           </td>
+          <td><?= duration($j, $now) ?></td>
           <td><?= when($j['updated_at'], $now) ?></td>
         </tr>
         <?php if ($rowOpen): ?>
         <tr class="closed-detail">
-          <td colspan="6">
+          <td colspan="7">
             <?php if ($j['summary']): ?><p class="summary full"><?= h($j['summary']) ?></p><?php endif ?>
             <?php if (!empty($j['items'])): ?>
               <ul class="checklist">

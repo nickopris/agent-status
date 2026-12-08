@@ -283,6 +283,7 @@ tr.old td { color: var(--muted); }
 }
 .badge.s-blocked { background: var(--blocked-bg); color: var(--blocked); }
 .badge.s-ready_for_review { background: var(--review-bg); color: var(--review); }
+.badge.icon-badge { display: inline-flex; align-items: center; padding: 3px 8px; }
 .badge.s-in_progress { background: var(--progress-bg); color: var(--progress); }
 .badge.s-done { background: var(--done-bg); color: var(--done); }
 .badge.stale { background: var(--stale-bg); color: var(--stale); letter-spacing: 0.04em; }
@@ -300,6 +301,7 @@ tr.old td { color: var(--muted); }
 
 .meta { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 8px 0 0; color: var(--muted); font-size: 12px; }
 .meta .key { color: var(--ink); }
+td.keys .jira { margin-left: 8px; }
 
 /* Jira issue chip */
 .jira {
@@ -370,10 +372,16 @@ a.progress:hover .plabel { color: var(--ink); text-decoration: underline; }
 .job.collapsed .meta > :last-child { flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .job.collapsed .summary { display: -webkit-box; -webkit-line-clamp: 1; line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden; }
 .card-foot { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
-.foot-age { margin-left: auto; color: var(--muted); font-size: 12px; white-space: nowrap; }
+.foot-times { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; white-space: nowrap; }
+.duration { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.meta .duration { color: var(--muted); }
+.icon { flex-shrink: 0; }
 .age { display: inline-flex; align-items: center; gap: 4px; }
 .clock { flex-shrink: 0; }
-.toggle { color: var(--muted); font-size: 12px; text-decoration: none; }
+.toggle { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); text-decoration: none; }
+.toggle:hover { border-color: var(--muted); }
+.card-foot > * { flex-shrink: 0; }
+.card-foot > .foot-times { flex-shrink: 1; min-width: 0; overflow: hidden; }
 .toggle:hover { color: var(--ink); }
 .job.collapsed .card-foot {
   position: absolute;
@@ -396,6 +404,7 @@ a.progress:hover .plabel { color: var(--ink); text-decoration: underline; }
   font: inherit;
   font-size: 12px;
   font-weight: 600;
+  white-space: nowrap;
   cursor: pointer;
 }
 .done-form button:hover { background: var(--done); color: var(--panel); }
@@ -419,7 +428,7 @@ a.progress:hover .plabel { color: var(--ink); text-decoration: underline; }
 .comment-actions { display: flex; align-items: center; gap: 12px; font-size: 12px; }
 .comment-actions a { color: var(--muted); }
 .comment-actions button { padding: 3px 12px; border: 1px solid var(--review); border-radius: 999px; background: var(--review); color: var(--panel); font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
-.unseen-count { font-size: 11px; font-weight: 600; color: var(--review); background: var(--review-bg); border-radius: 999px; padding: 1px 8px; text-decoration: none; white-space: nowrap; }
+.unseen-count { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 600; color: var(--review); background: var(--review-bg); border-radius: 999px; padding: 1px 7px; text-decoration: none; white-space: nowrap; }
 
 /* Each status is a full-width grid, blocked first. */
 .none { margin: 0; color: var(--muted); font-size: 13px; }

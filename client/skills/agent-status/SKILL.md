@@ -13,9 +13,13 @@ Token and URL are already configured. Never print, echo or pass the token yourse
 
 ## Keys
 
-- **Job key**: the Jira key when there is one (`ABC-123`, `--source jira --url <issue url>`),
-  otherwise a short stable slug (`fix-newsletter-footer`, default `--source adhoc`).
+- **Job key**: always a short stable slug of the task (`dk-cropped-images`), never a Jira key.
   Letters, digits, `.`, `_`, `-`; max 100. Reuse the same key for the same task forever.
+  The user names jobs to agents by this key.
+- **Jira tickets**: attach them with `--jira ABC-123` (several: `--jira ABC-123,ABC-124`), plus
+  `--source jira`. A job can cover several tickets. `--jira` replaces the whole list, so pass every
+  ticket each time; `--jira ''` clears it. The dashboard links each ticket.
+- Jobs created before this rule may have a Jira key as their key. Keep using that key for them.
 - **Item key**: a stable slug per checklist step (`write-tests`). Never renumber.
 
 ## Commands
@@ -24,16 +28,17 @@ Token and URL are already configured. Never print, echo or pass the token yourse
 agent-status list --mine                     # open jobs last updated by this machine
 agent-status list --state queued --mine      # tasks waiting to be picked up (ask the user first)
 agent-status list --state all                # everything; --state blocked etc. also works
-agent-status get ABC-123                     # job + checklist + last events: reload state after a restart
-agent-status upsert ABC-123 --title "Short task title" --source jira \
-  --url https://example.atlassian.net/browse/ABC-123 --manager <project-name>
-agent-status upsert ABC-123 --state in_progress
-agent-status upsert ABC-123 --summary "One or two lines on approach/outcome"
-agent-status item ABC-123 write-tests --title "Write tests"   # add a step
-agent-status item ABC-123 write-tests --done                 # tick it (--undone to untick)
-agent-status note ABC-123 "Chose B over A because …"         # --kind note|progress|blocker|decision|error
-agent-status upsert ABC-123 --state blocked --reason "Waiting on staging DB credentials from you"
-agent-status upsert ABC-123 --state ready_for_review --summary "What was done, where to look"
+agent-status get dk-cropped-images          # job + checklist + last events: reload state after a restart
+agent-status upsert dk-cropped-images --title "DK: cropped product images" --source jira \
+  --jira ABC-123,ABC-124 --url https://example.atlassian.net/browse/ABC-123 --manager <project-name>
+agent-status upsert dk-cropped-images --state in_progress
+agent-status upsert dk-cropped-images --summary "One or two lines on approach/outcome"
+agent-status item dk-cropped-images write-tests --title "Write tests"   # add a step
+agent-status item dk-cropped-images write-tests --done       # tick it (--undone to untick)
+agent-status note dk-cropped-images "Chose B over A because …"   # --kind note|progress|blocker|decision|error
+agent-status upsert dk-cropped-images --state blocked --reason "Waiting on staging DB credentials from you"
+agent-status upsert dk-cropped-images --state ready_for_review \
+  --summary "Issue: … Fix: … Check: …"
 ```
 
 - `upsert` is a partial update: only the flags you pass change. Repeating a call is harmless
@@ -41,6 +46,21 @@ agent-status upsert ABC-123 --state ready_for_review --summary "What was done, w
 - An empty value clears a field: `--url ''`.
 - Long note text: `printf '%s\n' "…" | agent-status note KEY -`.
 - Add `--json` for the raw API response.
+
+## The final summary
+
+`--summary` replaces the previous summary, including a description the user wrote on the
+dashboard. Once the job is done, the summary is often the only text the user has. Before
+reporting `ready_for_review`, it must stand on its own for someone who has forgotten the
+task, in three parts:
+
+- **Issue:** what was wrong or asked for, in plain words (keep the point of the user's description).
+- **Fix:** what you changed, and where (files, pages, site or environment).
+- **Check:** how it was verified, and where the user can look (URL, page, PR).
+
+Write `Issue: the Danish product page showed no hero image on mobile. Fix: added the missing
+mobile image style to the hero template. Check: verified live on /dk/product, desktop and
+mobile.`, not `Verified DONE live`.
 
 ## Picking up a queued task
 
@@ -72,7 +92,7 @@ and "seen by <machine>" after.
 ```bash
 agent-status inbox                 # unacknowledged comments on this machine's open jobs
 agent-status ack 12                # mark comment #12 as acted on (several ids allowed)
-agent-status get ABC-123           # also lists the job's comments and whether each was acked
+agent-status get dk-cropped-images # also lists the job's comments and whether each was acked
 ```
 
 ## Chasing silent jobs

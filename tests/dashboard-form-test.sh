@@ -96,6 +96,8 @@ curl -sS -X PUT -H @"$HEADER" -H 'Content-Type: application/json' -o "$OUT/put.j
     --data '{"title":"Review test","state":"ready_for_review","summary":"Ready"}' "$API/jobs/$RKEY"
 st=$(dash "${DASH}?status=ready_for_review")
 check "Mark done button on review card" "$(grep -q "name=\"key\" value=\"$RKEY\"" "$OUT/body.html"; echo $?)"
+check "review badge is an eye icon, labelled" "$(grep -q 'class="badge icon-badge s-ready_for_review" title="ready for review" aria-label="ready for review"' "$OUT/body.html"; echo $?)"
+check "expand control is an icon, labelled" "$(grep -q 'class="toggle" href="[^"]*" title="Show more" aria-expanded="false"><svg' "$OUT/body.html" && ! grep -q '▾ Show more' "$OUT/body.html"; echo $?)"
 check "no Mark done on other states" "$(! grep -q "name=\"key\" value=\"$KEY\"" "$OUT/body.html"; echo $?)"
 
 st=$(dash -X POST -H 'Origin: https://evil.example' -H 'Sec-Fetch-Site: cross-site' --data-urlencode "token=$TOKEN" \
@@ -154,7 +156,7 @@ check "search text is escaped" "$(grep -q 'value="&lt;script&gt;x"' "$OUT/body.h
 st=$(dash "${DASH}?q=sumword$N&open=$SKEY")
 check "open card lists checklist items" "$(grep -q 'class="checklist"' "$OUT/body.html" && grep -q "Check itemword$N here" "$OUT/body.html"; echo $?)"
 check "job key copies on click" "$(grep -q "class=\"copy\" data-copy=\"$SKEY\"" "$OUT/body.html"; echo $?)"
-check "updated time sits in the card footer, with a clock icon" "$(grep -q 'class="foot-age age"><svg class="clock"' "$OUT/body.html" && ! grep -q '>updated <time' "$OUT/body.html"; echo $?)"
+check "card footer shows duration and updated time, with icons" "$(grep -q 'class="age"><svg class="clock"' "$OUT/body.html" && grep -q 'class="foot-times"><span class="duration" title="' "$OUT/body.html" && ! grep -q '>updated <time' "$OUT/body.html"; echo $?)"
 check "CSP allows same-origin script only" "$(grep -qi "script-src 'self'" "$OUT/headers.txt"; echo $?)"
 st=$(dash "${DASH}?q=sumword$N")
 check "collapsed card: checklist row opens the card" "$(grep -q "class=\"progress\" href=\"?q=sumword$N&amp;open=$SKEY#j-$SKEY\"" "$OUT/body.html"; echo $?)"
@@ -166,7 +168,16 @@ curl -sS -X PUT -H @"$HEADER" -H 'Content-Type: application/json' -o "$OUT/put.j
     --data "{\"title\":\"Jira link test\",\"state\":\"queued\",\"source\":\"jira\",\"url\":\"https://example.atlassian.net/browse/$JKEY\"}" "$API/jobs/$JKEY"
 st=$(dash "${DASH}?q=$JKEY")
 check "JIRA label links to the issue" "$(grep -q "<a class=\"jira-tag\" href=\"https://example.atlassian.net/browse/$JKEY\"" "$OUT/body.html"; echo $?)"
-check "Jira ID copies, not a link" "$(grep -q "class=\"copy\" data-copy=\"$JKEY\"" "$OUT/body.html" && ! grep -q "<a class=\"jira\"" "$OUT/body.html"; echo $?)"
+MKEY="multi-jira-$N"
+curl -sS -X PUT -H @"$HEADER" -H 'Content-Type: application/json' -o "$OUT/put.json" \
+    --data "{\"title\":\"Multi ticket test\",\"state\":\"queued\",\"source\":\"jira\",\"jira\":[\"MJA-$N\",\"MJB-$N\"]}" "$API/jobs/$MKEY"
+st=$(dash "${DASH}?q=$MKEY")
+check "slug key shown and copies itself" "$(grep -q "class=\"copy\" data-copy=\"$MKEY\"" "$OUT/body.html"; echo $?)"
+check "one chip per Jira ticket, linked via the learnt base URL" "$(grep -q "<a class=\"jira-tag\" href=\"https://example.atlassian.net/browse/MJA-$N\"" "$OUT/body.html" && grep -q "data-copy=\"https://example.atlassian.net/browse/MJB-$N\"[^>]*>MJB-$N</span>" "$OUT/body.html"; echo $?)"
+st=$(dash "${DASH}?q=MJB-$N")
+check "search finds a job by any of its Jira tickets" "$(grep -q "data-copy=\"$MKEY\"" "$OUT/body.html"; echo $?)"
+st=$(dash "${DASH}?q=$JKEY")
+check "Jira ID copies the issue URL, not a link" "$(grep -q "class=\"copy\" data-copy=\"https://example.atlassian.net/browse/$JKEY\"[^>]*>$JKEY</span>" "$OUT/body.html" && ! grep -q "<a class=\"jira\"" "$OUT/body.html"; echo $?)"
 
 # 8. Comments for the agent: dashboard box, API inbox and ack, receipts on the card
 CKEY="comment-test-$N"
@@ -194,7 +205,7 @@ check "comment does not change the job's updated time" "$([ "$(curl -sS -H @"$HE
 st=$(dash "${DASH}?open=$CKEY")
 check "card shows the comment escaped, not seen yet" "$(grep -q 'Use the &lt;b&gt;UK&lt;/b&gt; layout' "$OUT/body.html" && grep -q 'not seen by an agent yet' "$OUT/body.html"; echo $?)"
 st=$(dash "$DASH")
-check "collapsed card counts unseen comments" "$(grep -q '1 unseen comment<' "$OUT/body.html"; echo $?)"
+check "collapsed card counts unseen comments" "$(grep -q 'title="1 unseen comment (no agent has acknowledged it yet)"' "$OUT/body.html" && grep -q '</svg>1</a>' "$OUT/body.html"; echo $?)"
 st=$(dash "${DASH}?q=commentword$N")
 check "search finds comment text" "$(grep -q "id=\"j-$CKEY\"" "$OUT/body.html"; echo $?)"
 

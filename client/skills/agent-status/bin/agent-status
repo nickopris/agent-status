@@ -4,7 +4,7 @@
 set -euo pipefail
 
 PROG=agent-status
-VERSION=1.1.0
+VERSION=1.2.0
 CONFIG_DIR="${AGENT_STATUS_CONFIG_DIR:-$HOME/.config/agent-status}"
 
 E_API=1      # server answered non-2xx, or answered garbage
@@ -71,6 +71,16 @@ is_object() { [ "$(jq -Rsr 'fromjson? | type' <<<"$1")" = object ]; }
 
 json_str()  { BODY=$(jq -c --arg k "$1" --arg v "$2" '.[$k] = $v' <<<"$BODY"); }
 json_raw()  { BODY=$(jq -c --arg k "$1" --argjson v "$2" '.[$k] = $v' <<<"$BODY"); }
+
+# "ABC-1, ABC-2" (commas and/or spaces) -> ["ABC-1","ABC-2"]; '' -> [] (clears the list).
+jira_list_json() {
+    local k out='[]'
+    for k in $(printf '%s' "$1" | tr ',' ' '); do
+        [[ $k =~ ^[A-Z][A-Z0-9_]+-[1-9][0-9]{0,9}$ ]] || usage_err "--jira: '$k' is not a Jira key (like ABC-123)"
+        out=$(jq -c --arg k "$k" '. + [$k]' <<<"$out")
+    done
+    printf '%s' "$out"
+}
 
 file_mode() {
     case "$(uname -s)" in
@@ -201,6 +211,7 @@ cmd_upsert() {
             --state)   need_value "$@"; check_enum "$2" --state "$STATES"; json_str state "$2" ;;
             --source)  need_value "$@"; check_enum "$2" --source "$SOURCES"; json_str source "$2" ;;
             --url)     need_value "$@"; json_str url "$2" ;;
+            --jira)    need_value "$@"; json_raw jira "$(jira_list_json "$2")" ;;
             --summary) need_value "$@"; json_str summary "$2" ;;
             --reason)  need_value "$@"; json_str blocked_reason "$2" ;;
             --manager) need_value "$@"; json_str manager "$2" ;;
@@ -242,6 +253,7 @@ cmd_get() {
       .job as $j
       | "\($j.key)  \($j.title)",
         "state: \($j.state)   machine: \($j.machine)\(if $j.manager then " / " + $j.manager else "" end)   updated: \($j.age_seconds | age) ago",
+        (if (($j.jira // []) | length) > 0 then "jira: \($j.jira | join(", "))" else empty end),
         (if $j.url then "url: \($j.url)" else empty end),
         (if $j.blocked_reason then "BLOCKED: \($j.blocked_reason)" else empty end),
         (if $j.summary then "summary: \($j.summary)" else empty end),
@@ -367,7 +379,7 @@ cmd_list() {
     printf '%-24s %-17s %-7s %-7s %-10s %s\n' KEY STATE ITEMS AGE MACHINE TITLE
     while IFS=$'\t' read -r k s i a m t; do
         printf '%-24s %-17s %-7s %-7s %-10s %s\n' "$k" "$s" "$i" "$a" "$m" "$t"
-    done < <(jq -r "$JQ_LIB"'.jobs[] | [.key, .state, items, (.age_seconds | age), .machine, .title] | map(tostring | gsub("[\t\n\r]"; " ")) | join("\t")' <<<"$RESP")
+    done < <(jq -r "$JQ_LIB"'.jobs[] | [.key, .state, items, (.age_seconds | age), .machine, ((if ((.jira // []) | length) > 0 then "[\(.jira | join(", "))] " else "" end) + .title)] | map(tostring | gsub("[\t\n\r]"; " ")) | join("\t")' <<<"$RESP")
 }
 
 cmd_item() {
@@ -473,7 +485,8 @@ $PROG $VERSION — report job status to the Agent Status Board
 
 Usage:
   $PROG upsert KEY [--title T] [--state S] [--source jira|adhoc] [--url U]
-                   [--summary S] [--reason R] [--manager M]
+                   [--jira ABC-1,ABC-2] [--summary S] [--reason R] [--manager M]
+                   --jira replaces the job's Jira tickets; --jira '' clears them.
   $PROG get KEY [--events N]
   $PROG list [--state open|all|STATE] [--mine]
   $PROG item KEY ITEM_KEY [--title T] [--done|--undone] [--position N]

@@ -90,6 +90,9 @@ run upsert "$KEY" --state in_progress;              expect 'unblock' 0 'updated 
 run upsert "$KEY" --url 'ftp://x';                  expect 'bad url -> 1' 1 'url must be'
 run upsert "$KEY" --url 'https://example.com/x';    expect 'set url' 0 'updated'
 run upsert "$KEY" --url '';                         expect 'clear url' 0 'updated'
+run upsert "$KEY" --jira 'abc-1';                   expect 'bad jira key -> 2' 2 'not a Jira key'
+run upsert "$KEY" --jira 'ABC-1, ABC-2';            expect 'set jira tickets' 0 'updated'
+run upsert "$KEY" --jira 'ABC-1,ABC-2';             expect 'same jira tickets unchanged' 0 'unchanged'
 
 run item "$KEY" step-1 --title 'First step';        expect 'item create' 0 "$KEY/step-1: created [ ] First step"
 run item "$KEY" step-2 --title 'Second step';       expect 'second item' 0 'created'
@@ -108,6 +111,7 @@ run note "$KEY";                                    expect 'note without text ->
 run get "$KEY"
 expect 'get shows checklist' 0 '[x] step-1  First step'
 expect 'get shows events' 0 'line one'
+expect 'get shows jira tickets' 0 'jira: ABC-1, ABC-2'
 run get "$KEY" --events 1 --json
 check 'get --events limits' "$([ "$(jq '.events | length' <<<"$OUT")" = 1 ] && echo 0 || echo 1)"
 run get NOPE-404;                                   expect 'missing job -> 1' 1 'HTTP 404'
@@ -115,6 +119,7 @@ run get NOPE-404;                                   expect 'missing job -> 1' 1 
 run list --mine;                                    expect 'list --mine has job with counts' 0 "$KEY"
 expect 'list shows machine' 0 'you are: local'
 check 'list row shows 1/2' "$(printf '%s' "$OUT" | grep -F "$KEY" | grep -qF '1/2' && echo 0 || echo 1)"
+check 'list row shows jira tickets' "$(printf '%s' "$OUT" | grep -F "$KEY" | grep -qF '[ABC-1, ABC-2]' && echo 0 || echo 1)"
 run list --state bogus;                             expect 'bad list state -> 2' 2
 run list --state all --json
 check 'list --json is JSON' "$(jq -e '.jobs | type == "array"' <<<"$OUT" | grep -q true && echo 0 || echo 1)"
