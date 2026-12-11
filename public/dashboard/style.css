@@ -181,6 +181,74 @@ a { color: inherit; text-underline-offset: 2px; }
   cursor: pointer;
 }
 .form-actions a { color: var(--muted); font-size: 13px; }
+/* Daily report: top-bar button, popup (?report=1), no JavaScript except Copy */
+.report-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.report-btn:hover { border-color: var(--muted); }
+.report-btn.active { background: var(--line); }
+.modal-backdrop { position: fixed; inset: 0; z-index: 20; background: rgba(0, 0, 0, 0.45); }
+.modal {
+  position: fixed;
+  z-index: 21;
+  top: 6vh;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(760px, calc(100vw - 24px));
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px 18px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.35);
+}
+.modal-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.modal-head h2 { margin: 0; font-size: 16px; }
+.modal-head .hint { margin-left: 6px; font-weight: 400; }
+.modal-close { color: var(--muted); font-size: 22px; line-height: 1; text-decoration: none; }
+.modal-close:hover { color: var(--ink); }
+.report-meta, .report-old { margin: 0; color: var(--muted); font-size: 12px; }
+.report-old { color: var(--stale); }
+.report-body {
+  overflow: auto;
+  padding: 12px 14px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.report-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; }
+.report-actions form { margin: 0; }
+.report-actions button {
+  padding: 7px 16px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--ink);
+  font: inherit;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.report-actions .copy-report { border-color: var(--progress); background: var(--progress); color: var(--panel); }
+.report-actions .copy-report.copied::after { content: " ✓"; }
+.report-wait { color: var(--muted); font-size: 13px; }
 .form-error { margin: 0 0 12px; padding: 8px 10px; border-radius: 6px; background: var(--blocked-bg); color: var(--blocked); }
 
 /* Admin page: machines & tokens */
@@ -207,7 +275,8 @@ table.tokens td { vertical-align: middle; }
 .manage-link { display: inline-block; margin-top: 10px; font-size: 13px; }
 
 /* Status filter chips */
-.filters { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 4px; }
+/* Last row of the sticky top bar, so the chips stay in view while scrolling. */
+.filters { display: flex; flex-wrap: wrap; gap: 8px; flex-basis: 100%; margin: 0; }
 .chip {
   display: inline-flex;
   align-items: center;
@@ -460,5 +529,8 @@ a.progress:hover .plabel { color: var(--ink); text-decoration: underline; }
   .generated { margin-left: 0; }
   .search { order: 10; flex-basis: 100%; margin-left: 0; }
   .search input[type=search] { width: 100%; }
+  /* One row of chips that scrolls sideways, so the sticky bar stays short. */
+  .filters { order: 11; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .filters .chip { flex-shrink: 0; white-space: nowrap; }
   .machines-panel { width: calc(100vw - 24px); }
 }

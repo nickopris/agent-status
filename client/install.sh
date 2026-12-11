@@ -5,8 +5,11 @@
 #   ./install.sh                 install / update
 #   ./install.sh --uninstall     remove skill link, CLAUDE.md import, hooks and PATH link
 #   ./install.sh --configure     also prompt for the API URL and token
+#   ./install.sh --report-at 17:00   write the daily PM report on weekdays after 17:00 (and when
+#                                asked on the dashboard), checking every 5 minutes. One machine only.
+#   ./install.sh --no-report     remove that schedule
 #
-# Testing overrides: --claude-dir DIR  --config-dir DIR  --bin-dir DIR
+# Testing overrides: --claude-dir DIR  --config-dir DIR  --bin-dir DIR  --launch-agents-dir DIR
 set -euo pipefail
 
 REPO=$(cd "$(dirname "$0")" && pwd -P)
@@ -15,6 +18,10 @@ CONFIG_DIR="$HOME/.config/agent-status"
 BIN_DIR="$HOME/.local/bin"
 MODE=install
 CONFIGURE=0
+REPORT_AT=''          # HH:MM: install the report schedule; 'off': remove it
+LAUNCH_DIR="$HOME/Library/LaunchAgents"
+LAUNCH_DIR_SET=0      # tests point it elsewhere; then launchctl is not called
+REPORT_LABEL=com.agent-status.report
 
 BEGIN_MARK='<!-- agent-status:begin (managed by agent-status install.sh) -->'
 END_MARK='<!-- agent-status:end -->'
@@ -30,7 +37,11 @@ while [ $# -gt 0 ]; do
         --claude-dir) [ $# -ge 2 ] || die "--claude-dir needs a value"; CLAUDE_DIR=$2; shift 2 ;;
         --config-dir) [ $# -ge 2 ] || die "--config-dir needs a value"; CONFIG_DIR=$2; shift 2 ;;
         --bin-dir)    [ $# -ge 2 ] || die "--bin-dir needs a value"; BIN_DIR=$2; shift 2 ;;
-        -h | --help)  sed -n '2,10p' "$0"; exit 0 ;;
+        --report-at)  [ $# -ge 2 ] || die "--report-at needs a time (HH:MM)"; REPORT_AT=$2; shift 2
+                      [[ $REPORT_AT =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]] || die "--report-at must be HH:MM (24-hour), e.g. 17:00" ;;
+        --no-report)  REPORT_AT=off; shift ;;
+        --launch-agents-dir) [ $# -ge 2 ] || die "--launch-agents-dir needs a value"; LAUNCH_DIR=$2; LAUNCH_DIR_SET=1; shift 2 ;;
+        -h | --help)  sed -n '2,13p' "$0"; exit 0 ;;
         *) die "unknown option $1" ;;
     esac
 done
@@ -176,6 +187,58 @@ configure() {
     fi
 }
 
+# ---------------------------------------------------------------- daily report schedule
+
+xml_escape() { local s=${1//&/&amp;}; s=${s//</&lt;}; s=${s//>/&gt;}; printf '%s' "$s"; }
+
+remove_report_schedule() {
+    local plist="$LAUNCH_DIR/$REPORT_LABEL.plist"
+    [ -f "$plist" ] || return 0
+    [ "$LAUNCH_DIR_SET" -eq 1 ] || launchctl bootout "gui/$(id -u)" "$plist" 2>>"$CONFIG_DIR/report.log" || true
+    rm "$plist"
+    say "removed the daily report schedule ($plist)"
+}
+
+# Every 5 minutes: agent-status report --auto (writes the report after the time, or when asked).
+install_report_schedule() {
+    local claude path plist env='' d
+    claude=$(type -P claude || true)
+    [ -n "$claude" ] || die "--report-at needs Claude Code (claude) on PATH; it writes the report"
+    printf '%s\n' "$REPORT_AT" > "$CONFIG_DIR/report_at"
+    path=/usr/bin:/bin:/usr/sbin:/sbin
+    for d in "$(dirname "$claude")" "$(dirname "$(type -P jq)")" "$(dirname "$(type -P curl)")"; do
+        case ":$path:" in *":$d:"*) ;; *) path="$d:$path" ;; esac
+    done
+    if [ "$(uname -s)" != Darwin ]; then
+        say "daily report at $REPORT_AT: add this line with crontab -e:"
+        [ "$CONFIG_DIR" = "$HOME/.config/agent-status" ] || env="AGENT_STATUS_CONFIG_DIR=$CONFIG_DIR "
+        say "*/5 * * * * PATH=$path AGENT_STATUS_REPORT_CMD=$claude $env$CLI report --auto 2>>$CONFIG_DIR/report.log"
+        return
+    fi
+    mkdir -p "$LAUNCH_DIR"
+    plist="$LAUNCH_DIR/$REPORT_LABEL.plist"
+    [ "$CONFIG_DIR" = "$HOME/.config/agent-status" ] || env="<key>AGENT_STATUS_CONFIG_DIR</key><string>$(xml_escape "$CONFIG_DIR")</string>"
+    [ "$LAUNCH_DIR_SET" -eq 1 ] || [ ! -f "$plist" ] || launchctl bootout "gui/$(id -u)" "$plist" 2>>"$CONFIG_DIR/report.log" || true
+    cat > "$plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>$REPORT_LABEL</string>
+  <key>ProgramArguments</key>
+  <array><string>/bin/bash</string><string>$(xml_escape "$CLI")</string><string>report</string><string>--auto</string></array>
+  <key>EnvironmentVariables</key>
+  <dict><key>PATH</key><string>$(xml_escape "$path")</string><key>AGENT_STATUS_REPORT_CMD</key><string>$(xml_escape "$claude")</string>$env</dict>
+  <key>StartInterval</key><integer>300</integer>
+  <key>StandardErrorPath</key><string>$(xml_escape "$CONFIG_DIR/report.log")</string>
+  <key>StandardOutPath</key><string>$(xml_escape "$CONFIG_DIR/report.log")</string>
+</dict>
+</plist>
+PLIST
+    [ "$LAUNCH_DIR_SET" -eq 1 ] || launchctl bootstrap "gui/$(id -u)" "$plist"
+    say "daily report: weekdays after $REPORT_AT and when asked on the dashboard (checks every 5 min; log: $CONFIG_DIR/report.log)"
+}
+
 # ---------------------------------------------------------------- main
 
 if [ "$MODE" = uninstall ]; then
@@ -184,6 +247,7 @@ if [ "$MODE" = uninstall ]; then
     unlink_ours "$BIN_LINK" "$SKILL_SRC/bin/agent-status"
     [ -f "$CLAUDE_MD" ] && rewrite_claude_md 0 && say "removed import from $CLAUDE_MD"
     [ -f "$SETTINGS" ] && rewrite_settings 0 && say "removed hooks from $SETTINGS"
+    remove_report_schedule
     say "left $CONFIG_DIR (token/url) in place"
     exit 0
 fi
@@ -197,6 +261,11 @@ rewrite_settings 1 && say "hooks: heartbeat on SessionStart, Stop, SubagentStop 
 mkdir -p "$CONFIG_DIR" && chmod 700 "$CONFIG_DIR"
 
 [ "$CONFIGURE" -eq 0 ] || configure
+case $REPORT_AT in
+    '')  ;;
+    off) remove_report_schedule; rm -f "$CONFIG_DIR/report_at" ;;
+    *)   install_report_schedule ;;
+esac
 
 case ":$PATH:" in
     *":$BIN_DIR:"*) ;;

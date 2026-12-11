@@ -232,5 +232,26 @@ check "acked comment leaves the inbox" "$(jqok --arg k "$CKEY" 'all(.comments[];
 st=$(dash "${DASH}?open=$CKEY")
 check "card shows who saw it" "$(grep -q '✓ seen by local' "$OUT/body.html" && ! grep -q 'not seen by an agent yet' "$OUT/body.html"; echo $?)"
 
+# 9. Daily report popup: a machine uploads the report; the dashboard shows it and can ask for a new one
+st=$(dash "$DASH")
+check "top bar links to the report popup" "$(grep -q 'class="report-btn"' "$OUT/body.html" && grep -q 'href="./?report=1"' "$OUT/body.html"; echo $?)"
+curl -sS -o "$OUT/report.json" -X POST -H @"$HEADER" -H 'Content-Type: application/json' \
+    --data "{\"body\":\"Update for test $N\\n- <b>Shipped</b> & tested\"}" "$API/reports"
+st=$(dash "${DASH}?report=1")
+check "?report=1 shows the latest report escaped, with Copy" "$([ "$st" = 200 ] && grep -q 'role="dialog"' "$OUT/body.html" && grep -q "Update for test $N" "$OUT/body.html" && grep -q '&lt;b&gt;Shipped&lt;/b&gt; &amp; tested' "$OUT/body.html" && grep -q 'class="copy-report" data-copy="Update for test' "$OUT/body.html"; echo $?)"
+check "report popup keeps the auto-refresh" "$(grep -q 'http-equiv="refresh"' "$OUT/body.html"; echo $?)"
+st=$(dash -X POST -H 'Origin: https://evil.example' -H 'Sec-Fetch-Site: cross-site' --data-urlencode "token=$TOKEN" --data-urlencode "action=report" "${DASH}?report=1")
+check "cross-site report request -> 403" "$([ "$st" = 403 ]; echo $?)"
+st=$(dash -X POST "${SAME[@]}" --data-urlencode "token=$TOKEN" --data-urlencode "action=report" "${DASH}?report=1&status=queued")
+LOC=$(tr -d '\r' < "$OUT/headers.txt" | sed -n 's/^[Ll]ocation: //p')
+check "report request -> 303 back to the popup" "$([ "$st" = 303 ] && [ "$LOC" = "./?report=1&status=queued" ]; echo $?)"
+curl -sS -H @"$HEADER" -o "$OUT/latest.json" "$API/reports/latest"
+check "API shows the request, with who asked" "$(jqok --arg u "$USER_NAME" '.requested == true and .requested_by == $u' "$OUT/latest.json"; echo $?)"
+st=$(dash "${DASH}?report=1")
+check "popup says a report was asked for" "$(grep -q 'New report asked for at' "$OUT/body.html" && ! grep -q 'value="report"' "$OUT/body.html"; echo $?)"
+curl -sS -o "$OUT/report.json" -X POST -H @"$HEADER" -H 'Content-Type: application/json' --data '{"body":"Update after request"}' "$API/reports"
+curl -sS -H @"$HEADER" -o "$OUT/latest.json" "$API/reports/latest"
+check "uploading a report clears the request" "$(jqok '.requested == false and .report.body == "Update after request"' "$OUT/latest.json"; echo $?)"
+
 echo "passed $pass, failed $fail (created $KEY, $RKEY, $SKEY, $JKEY, $CKEY)"
 [ "$fail" -eq 0 ]

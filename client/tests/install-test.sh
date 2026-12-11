@@ -90,7 +90,21 @@ hb "{\"session_id\":\"$SESSION\",\"hook_event_name\":\"SubagentStop\",\"agent_id
 hb "{\"session_id\":\"$SESSION\",\"hook_event_name\":\"Stop\",\"stop_hook_active\":false,\"last_assistant_message\":\"done\"}"
 [ "$(last_status)" = 'manager|Stop' ]; check 'Stop recorded' $? "$(last_status)"
 
-OUT=$(install --uninstall 2>&1); check 'uninstall runs' $? "$OUT"
+# Daily report schedule, written to a scratch LaunchAgents folder (launchctl is not called then).
+L="$ABS_T/launch"
+P="$L/com.agent-status.report.plist"
+OUT=$(install --report-at 7pm 2>&1); [ $? -ne 0 ] && printf '%s' "$OUT" | grep -q 'HH:MM'; check 'report: bad time refused' $? "$OUT"
+OUT=$(install --report-at 17:30 --launch-agents-dir "$L" 2>&1); check 'report: --report-at installs' $? "$OUT"
+[ "$(cat "$T/config/report_at")" = 17:30 ]; check 'report: time saved in the config dir' $?
+plutil -lint "$P" >"$T/plutil.txt" 2>&1; check 'report: LaunchAgent plist is valid' $? "$(cat "$T/plutil.txt")"
+grep -q '<string>report</string><string>--auto</string>' "$P" && grep -q '<integer>300</integer>' "$P" && grep -q 'AGENT_STATUS_REPORT_CMD' "$P" && grep -q "<string>$ABS_T/config</string>" "$P"
+check 'report: runs report --auto every 5 min with claude path and config dir' $?
+OUT=$(install --no-report --launch-agents-dir "$L" 2>&1); check 'report: --no-report runs' $? "$OUT"
+[ ! -e "$P" ] && [ ! -e "$T/config/report_at" ]; check 'report: --no-report removes the schedule and time' $?
+OUT=$(install --report-at 17:30 --launch-agents-dir "$L" 2>&1)
+
+OUT=$(install --uninstall --launch-agents-dir "$L" 2>&1); check 'uninstall runs' $? "$OUT"
+[ ! -e "$P" ]; check 'uninstall: report schedule removed' $?
 cmp -s "$C" "$T/CLAUDE.md.orig"; check 'uninstall: CLAUDE.md restored exactly' $?
 check 'uninstall: no agent-status hooks left' "$(jqtrue '[.. | .command? // empty | select(contains("agent-status"))] | length == 0' "$S")"
 check 'uninstall: other hooks kept' "$(jqtrue '.hooks.PreToolUse[0].hooks[0].command == "rtk-rewrite" and .hooks.Stop[0].hooks[0].command == "say done"' "$S")"

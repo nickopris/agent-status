@@ -14,6 +14,9 @@ require __DIR__ . '/../private/lib.php';
  *   GET  /heartbeats
  *   GET  /inbox                    unacknowledged dashboard comments for this machine's jobs
  *   POST /comments/{id}/ack
+ *   GET  /report/activity?since=   jobs and notes a daily report covers (default: since midnight)
+ *   GET  /reports/latest           latest report, and whether the dashboard asked for a new one
+ *   POST /reports                  store a report {body, since?}
  */
 function route(string $method, array $seg, string $machine): never
 {
@@ -64,6 +67,18 @@ function route(string $method, array $seg, string $machine): never
         case count($seg) === 3 && $seg[0] === 'comments' && $seg[2] === 'ack':
             $allow('POST');
             send_json(200, ack_comment($seg[1], $machine));
+
+        case $seg === ['report', 'activity']:
+            $allow('GET');
+            send_json(200, report_activity($_GET));
+
+        case $seg === ['reports', 'latest']:
+            $allow('GET');
+            send_json(200, report_status());
+
+        case $seg === ['reports']:
+            $allow('POST');
+            send_json(201, save_report(read_json_body(), $machine));
     }
     send_json(404, ['error' => 'not found']);
 }

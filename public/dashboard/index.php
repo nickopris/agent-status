@@ -56,6 +56,13 @@ try {
                     $commentIn     = is_string($_POST['comment'] ?? null) ? $_POST['comment'] : '';
                 }
             }
+        } elseif ($action === 'report') {
+            // "Ask for a new report" in the report popup. A machine picks the request up.
+            request_report_from_dashboard($user !== '' ? $user : 'unknown');
+            parse_str((string) ($_SERVER['QUERY_STRING'] ?? ''), $qp);
+            $qp['report'] = '1';
+            header('Location: ./?' . http_build_query($qp), true, 303);
+            exit;
         } elseif ($action === 'new') {
             foreach ($formIn as $k => $_) {
                 $formIn[$k] = is_string($_POST[$k] ?? null) ? $_POST[$k] : '';
@@ -361,6 +368,13 @@ $paused   = $showNew || $commentKey !== null;
 $boardUrl = $pageUrl($filter, $open);
 $commentUrl = fn (string $key): string => $boardUrl . ($boardUrl === './' ? '?' : '&') . 'comment=' . rawurlencode($key) . '#j-' . $key;
 $newUrl   = $boardUrl . ($boardUrl === './' ? '?' : '&') . 'new=1';
+
+// Daily report popup (?report=1). Written by a machine (agent-status report); the page keeps
+// refreshing while it is open so a report asked for here shows up when it arrives.
+$showReport = ($_GET['report'] ?? '') === '1';
+$reportUrl  = $boardUrl . ($boardUrl === './' ? '?' : '&') . 'report=1';
+$report     = $showReport ? latest_report() : null;
+$reportReq  = $showReport ? report_request() : null;
 $formToken    = dashboard_form_token($user !== '' ? $user : 'unknown');
 $formMachines = connected_machines();
 if (!in_array($formIn['machine'], $formMachines, true)) {
@@ -393,7 +407,7 @@ sort($machines);
 <meta name="robots" content="noindex, nofollow">
 <title><?= ($counts['blocked'] ?? 0) ? '(' . (int) $counts['blocked'] . ' blocked) ' : '' ?>Agent Status</title>
 <link rel="icon" type="image/svg+xml" href="<?= ($counts['blocked'] ?? 0) ? 'favicon-blocked.svg?v=1' : 'favicon.svg?v=1' ?>">
-<link rel="stylesheet" href="style.css?v=20">
+<link rel="stylesheet" href="style.css?v=23">
 <script src="copy.js?v=1" defer></script>
 </head>
 <body>
@@ -445,6 +459,10 @@ sort($machines);
     </div>
   </details>
 
+  <a class="report-btn<?= $showReport ? ' active' : '' ?>" href="<?= h($showReport ? $boardUrl : $reportUrl) ?>" title="Daily report for your PM">
+    <svg class="icon" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M4 1.5h5.5L13 5v9.5H4z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M9.5 1.5V5H13M6 8h5M6 10.5h5M6 13h3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+    Report</a>
+
   <a class="new-job-btn<?= $showNew ? ' active' : '' ?>" href="<?= h($showNew ? $boardUrl : $newUrl) ?>"><?= $showNew ? '× Close' : '+ New job' ?></a>
 
   <form class="search" method="get" action="./" role="search">
@@ -454,7 +472,52 @@ sort($machines);
   </form>
 
   <p class="generated">Updated <?= h(date('H:i:s T', $now)) ?> · <?= $paused ? 'auto-refresh paused' : 'refreshes every 60s' ?></p>
+
+  <nav class="filters" aria-label="Filter by status">
+    <?php foreach ($filters as $f => $label):
+        $n = $filterCount($f);
+        if ($f === 'stale' && $n === 0 && $filter !== 'stale') continue;
+    ?>
+      <a class="chip f-<?= h($f) ?><?= $f === $filter ? ' active' : '' ?>"
+         href="<?= h($pageUrl($f, $open)) ?>"
+         <?= $f === $filter ? 'aria-current="page"' : '' ?>><?= h($label) ?> <span class="n"><?= $n ?></span></a>
+    <?php endforeach ?>
+  </nav>
 </header>
+
+<?php if ($showReport): ?>
+<a class="modal-backdrop" href="<?= h($boardUrl) ?>" aria-label="Close the report"></a>
+<section class="modal report" role="dialog" aria-modal="true" aria-labelledby="report-h">
+  <header class="modal-head">
+    <h2 id="report-h">Daily report<?php if ($report): ?> <span class="hint"><?= h((new DateTimeImmutable($report['day']))->format('D j M Y')) ?></span><?php endif ?></h2>
+    <a class="modal-close" href="<?= h($boardUrl) ?>" title="Close">×</a>
+  </header>
+  <?php if ($report): ?>
+    <?php if ($report['day'] !== report_day($now)[0]): ?>
+      <p class="report-old">This is the latest report; none has been written today yet.</p>
+    <?php endif ?>
+    <p class="report-meta">Written by <?= h($report['machine']) ?> at <?= h(date('H:i', $report['created_ts'])) ?>
+      (<?= h(age($now - $report['created_ts'])) ?> ago) · covers activity since <?= h(date('D H:i', strtotime($report['period_start']))) ?></p>
+    <div class="report-body"><?= h($report['body']) ?></div>
+  <?php else: ?>
+    <p class="none">No report yet. A machine writes one with <code>agent-status report</code>, on a schedule or when you ask for it below.</p>
+  <?php endif ?>
+  <div class="report-actions">
+    <?php if ($report): ?>
+      <button type="button" class="copy-report" data-copy="<?= h($report['body']) ?>">Copy report</button>
+    <?php endif ?>
+    <?php if ($reportReq): ?>
+      <span class="report-wait">New report asked for at <?= h(date('H:i', $reportReq['at'])) ?>; a machine checking for requests writes it within a few minutes.</span>
+    <?php else: ?>
+      <form method="post" action="<?= h($reportUrl) ?>">
+        <input type="hidden" name="token" value="<?= h($formToken) ?>">
+        <input type="hidden" name="action" value="report">
+        <button type="submit">Ask for a new report</button>
+      </form>
+    <?php endif ?>
+  </div>
+</section>
+<?php endif ?>
 
 <main>
   <?php if ($notice !== null): ?><p class="form-error notice" role="alert"><?= h($notice) ?></p><?php endif ?>
@@ -485,17 +548,6 @@ sort($machines);
     </form>
   </section>
   <?php endif ?>
-
-  <nav class="filters" aria-label="Filter by status">
-    <?php foreach ($filters as $f => $label):
-        $n = $filterCount($f);
-        if ($f === 'stale' && $n === 0 && $filter !== 'stale') continue;
-    ?>
-      <a class="chip f-<?= h($f) ?><?= $f === $filter ? ' active' : '' ?>"
-         href="<?= h($pageUrl($f, $open)) ?>"
-         <?= $f === $filter ? 'aria-current="page"' : '' ?>><?= h($label) ?> <span class="n"><?= $n ?></span></a>
-    <?php endforeach ?>
-  </nav>
 
   <?php if ($q !== ''): ?>
     <p class="search-summary"><?= count($jobs) + (int) $d['closed_total'] ?> card<?= count($jobs) + (int) $d['closed_total'] === 1 ? '' : 's' ?> match

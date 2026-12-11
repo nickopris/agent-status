@@ -101,3 +101,15 @@ CREATE TABLE IF NOT EXISTS job_jira (
     PRIMARY KEY (job_id, jira_key)
 );
 CREATE INDEX IF NOT EXISTS job_jira_key_idx ON job_jira (jira_key);
+
+-- v5: daily reports for a PM, written by a machine (agent-status report, using its own Claude
+-- login) and uploaded through the API. The dashboard shows the latest one.
+CREATE TABLE IF NOT EXISTS reports (
+    id           INTEGER PRIMARY KEY,
+    report_day   TEXT    NOT NULL,          -- YYYY-MM-DD in display_timezone
+    period_start INTEGER NOT NULL,          -- activity covered from this time to created_at
+    body         TEXT    NOT NULL,
+    machine      TEXT    NOT NULL,
+    created_at   INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS reports_created_idx ON reports (created_at);

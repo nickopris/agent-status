@@ -197,5 +197,41 @@ check 'hook: session id cannot escape the shown folder' "$([ "$RC" -eq 0 ] && [ 
 OUT=$(printf '{"session_id":"s","hook_event_name":"Stop"}' | PATH="$PWD/scratch/fakebin:$PATH" cli inbox --from-hook 2>scratch/cli-err.txt); RC=$?
 check 'hook: board unreachable -> no output (wrapper ignores the exit code)' "$([ "$RC" -ne 0 ] && [ -z "$OUT" ] && echo 0 || echo 1)"
 
+# Daily report: a fake `claude` stands in for Claude Code (records its args and input).
+mkdir -p scratch/fakebin-claude
+cat > scratch/fakebin-claude/claude <<'FAKE'
+#!/bin/bash
+printf '%s\n' "$@" > scratch/fake-claude-args.txt
+cat > scratch/fake-claude-in.json
+[ -z "${FAKE_CLAUDE_FAIL:-}" ] || exit 7
+printf 'Update for test\n- Shipped the thing\n'
+FAKE
+chmod 700 scratch/fakebin-claude/claude
+REPORT_CMD="$PWD/scratch/fakebin-claude/claude"
+AGENT_STATUS_REPORT_CMD=$REPORT_CMD run report --dry-run
+expect 'report --dry-run prints the written report' 0 'Shipped the thing'
+check 'report: claude gets the activity JSON on stdin' "$(jq -e '.day and (.jobs | type == "array")' scratch/fake-claude-in.json | grep -q true && echo 0 || echo 1)"
+check 'report: claude runs headless, no tools, no hooks or CLAUDE.md' "$(grep -qx -- '-p' scratch/fake-claude-args.txt && grep -qx -- '--safe-mode' scratch/fake-claude-args.txt && grep -qx -- '--tools' scratch/fake-claude-args.txt && grep -qx -- '--system-prompt' scratch/fake-claude-args.txt && echo 0 || echo 1)"
+AGENT_STATUS_REPORT_CMD=$REPORT_CMD run report --model sonnet
+expect 'report uploads it' 0 'uploaded'
+check 'report: --model is passed on' "$(grep -qx -- 'sonnet' scratch/fake-claude-args.txt && echo 0 || echo 1)"
+LATEST=$(curl -sS -H @scratch/local.header http://127.0.0.1:8080/api/reports/latest)
+check 'report: board has it as the latest' "$(jq -e '.report.body == "Update for test\n- Shipped the thing" and .report.machine == "local" and .requested == false' <<<"$LATEST" | grep -q true && echo 0 || echo 1)"
+rm -f scratch/fake-claude-args.txt
+AGENT_STATUS_REPORT_CMD=$REPORT_CMD run report --if-requested
+check 'report --if-requested with no request: silent, claude not run' "$([ "$RC" -eq 0 ] && [ -z "$OUT" ] && [ ! -e scratch/fake-claude-args.txt ] && echo 0 || echo 1)"
+AGENT_STATUS_REPORT_AT=00:00 AGENT_STATUS_REPORT_CMD=$REPORT_CMD run report --auto
+check 'report --auto: already written since the report time -> silent, claude not run' "$([ "$RC" -eq 0 ] && [ -z "$OUT" ] && [ ! -e scratch/fake-claude-args.txt ] && echo 0 || echo 1)"
+AGENT_STATUS_REPORT_CMD=$REPORT_CMD run report --auto
+check 'report --auto: no report time set -> silent' "$([ "$RC" -eq 0 ] && [ -z "$OUT" ] && [ ! -e scratch/fake-claude-args.txt ] && echo 0 || echo 1)"
+AGENT_STATUS_REPORT_AT=5pm AGENT_STATUS_REPORT_CMD=$REPORT_CMD run report --auto
+expect 'report --auto: bad report time -> 3' 3 'HH:MM'
+FAKE_CLAUDE_FAIL=1 AGENT_STATUS_REPORT_CMD=$REPORT_CMD run report
+expect 'report: claude failing -> 1, nothing uploaded' 1 'exited with 7'
+AGENT_STATUS_REPORT_CMD=/nonexistent/claude run report
+expect 'report: claude missing -> 3' 3 'not found'
+AGENT_STATUS_REPORT_CMD=$REPORT_CMD run report --since 1
+expect 'report: --since too long ago -> 1' 1 'last 31 days'
+
 echo "passed $PASS, failed $FAIL"
 [ "$FAIL" -eq 0 ]

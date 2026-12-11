@@ -60,6 +60,11 @@ The installer refuses to overwrite a real (non-symlink) `~/.claude/skills/agent-
 | `heartbeat [--session ID] [--role R] [--job KEY] [--status S] [--from-hook]` | Liveness ping. Silent on success. |
 | `inbox [--from-hook]` | Unacknowledged dashboard comments on this machine's open jobs. |
 | `ack COMMENT_ID…` | Mark comments as acted on. |
+| `report [--since TIME] [--if-requested\|--auto] [--dry-run] [--model M]` | Writes the daily report for a PM from today's board activity (all machines) with Claude Code, then uploads it to the dashboard. It runs `claude -p --safe-mode --tools ''`, so no tools, hooks or CLAUDE.md, using this machine's Claude login. `--dry-run` prints it without uploading. `--auto` (for the schedule) writes only when the dashboard asked for one, or once each weekday after the report time. |
+
+### Daily report schedule
+
+`./install.sh --report-at 17:00` saves the time to `~/.config/agent-status/report_at` and runs `agent-status report --auto` every 5 minutes: a LaunchAgent on macOS (`~/Library/LaunchAgents/com.agent-status.report.plist`), a crontab line it prints on Linux. Install it on one machine only. Output goes to `~/.config/agent-status/report.log`. `./install.sh --no-report` removes it, and so does `--uninstall`.
 
 `--json` gives the raw API response. `--opt=value` also works, and `--url ''` clears a field.
 Config: `AGENT_STATUS_TOKEN` and `AGENT_STATUS_URL` override the files in `~/.config/agent-status/`.

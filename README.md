@@ -39,6 +39,9 @@ All endpoints are JSON and require `X-Agent-Token`. The machine name is taken fr
 | `GET /heartbeats` | List with age in seconds |
 | `GET /inbox` | Unacknowledged dashboard comments on open jobs whose machine is the caller's |
 | `POST /comments/{id}/ack` | Mark a comment as acted on (idempotent; the first machine to ack is kept) |
+| `GET /report/activity?since=` | What a daily report covers: jobs updated or noted since then (default: midnight in `display_timezone`) plus every job in progress or blocked, with checklist and notes |
+| `GET /reports/latest` | Latest daily report, and whether the dashboard asked for a new one |
+| `POST /reports` | Store a daily report (`body`, optional `since`); clears a pending request |
 
 States are `queued`, `in_progress`, `blocked`, `ready_for_review`, `done` and `cancelled`.
 - `blocked` needs a `blocked_reason`; leaving `blocked` clears it.
@@ -52,6 +55,8 @@ Server-rendered, behind web-server basic auth. Jobs are ordered blocked first, t
 - **Machines** (top bar) lists machines that have sent a heartbeat. A configured but never-connected machine stays hidden.
 - **New job** opens a form with title, description and machine. The job is created as `queued` with manager `dashboard`. Agents list queued jobs for their machine at session start and ask you before picking one up (see the client rules).
 - **Cards** other than blocked ones are collapsed to a fixed height; click to open. Every card shows its job key, which copies on click, so you can name the job to an agent. Each Jira ticket the job covers gets a chip: **JIRA** opens the issue, and the ID copies the issue URL (`copy.js`, the page's only script). Links use `jira_browse_url` from the config, or the base of any job URL that is a Jira issue link. The footer shows how long the job has taken (hourglass: open jobs count to now, finished ones to their last update) and when it was last updated (clock); a speech bubble counts unseen comments. Only the **JIRA** label links to the issue.
+- **Report** (top bar) opens the latest daily report for your PM, with **Copy report**. A machine writes it: `agent-status report` reads today's activity from the API, has Claude Code (`claude -p`, the machine's own login, no tools, no hooks) turn it into a plain-text update, and uploads it. The server needs no API key. **Ask for a new report** flags a request; the machine with the report schedule (`install.sh --report-at 17:00`) picks it up within 5 minutes and also writes one each weekday after that time. The page keeps refreshing while the popup is open, so the new report appears on its own.
+- The status filter chips are the last row of the sticky top bar, so they stay in view while you scroll.
 - **Search** (`?q=`) matches any text on a card: key, title, description, blocked reason, manager, machine, URL, checklist items and every note, including done and cancelled jobs.
 - **✓ Mark done** on a Ready for review card moves the job to `done` and records who accepted it. Telling the agent still works too.
 - **+ Comment for the agent** on an open card sends a message about that job to the agent working on it (auto-refresh pauses while you type). The comment goes to the job's machine. A Stop hook hands it to a session there when that session next finishes a turn, and the agent acknowledges it once it has acted on it. The card shows "not seen by an agent yet" until then, then "✓ seen by <machine>". A collapsed card shows how many comments are unseen ("1 unseen"). Comments don't change the job's updated time, so they never hide a STALE job.
@@ -111,12 +116,12 @@ bash client/tests/install-test.sh
 ```
 
 Expected results:
-- API smoke suite: 56 checks. Leaves one `SMOKE-*` job behind.
+- API smoke suite: 64 checks (63 against a deployed site, where it does not store a test report). Leaves one `SMOKE-*` job behind.
 - `request_path` routing (PATH_INFO and REQUEST_URI fallback): 10 checks
-- dashboard: New job, Mark done, search, card details, Jira chips and comments: 79 checks. Leaves a few `*-test-*` jobs behind.
+- dashboard: New job, Mark done, search, card details, Jira chips, comments and the report popup: 87 checks. Leaves a few `*-test-*` jobs and test reports behind.
 - admin: token generation, API auth, revoke, closed-job details: 29 checks
-- CLI under macOS `/bin/bash` 3.2: 69 checks
-- installer, using a scratch Claude home: 36 checks
+- CLI under macOS `/bin/bash` 3.2, with a fake `claude` for reports: 82 checks
+- installer, using a scratch Claude home and LaunchAgents folder: 44 checks
 
 The smoke suite can also run against a deployed site:
 
@@ -148,6 +153,14 @@ git clone https://github.com/nickopris/agent-status.git ~/agent-status
 or unzip `dist/agent-status-client.zip` into `~` and run `~/agent-status-client/install.sh --configure`.
 
 It installs the `agent-status` skill, imports the rules into `~/.claude/CLAUDE.md`, adds async heartbeat hooks for `SessionStart`, `Stop` and `SubagentStop`, and adds a `Stop` hook that hands dashboard comments to the session.
+
+On one machine, add the daily report schedule. On macOS this is a LaunchAgent that runs `agent-status report --auto` every 5 minutes; on Linux the installer prints the crontab line:
+
+```bash
+~/agent-status/client/install.sh --report-at 17:00
+```
+
+`--no-report` removes it. Its output goes to `~/.config/agent-status/report.log`.
 
 ## Secrets (all gitignored, never in a zip)
 

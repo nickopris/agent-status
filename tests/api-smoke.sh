@@ -115,6 +115,25 @@ expect 'heartbeat' 200 '.heartbeat.machine == "local" and .heartbeat.session == 
 req POST /heartbeat '{"role":"manager"}';             expect 'heartbeat without session -> 422' 422
 req GET /heartbeats;                                  expect 'heartbeats list with age' 200 '.heartbeats | map(select(.session == "smoke-session")) | .[0].age_seconds >= 0'
 
+req GET /report/activity
+expect 'report activity covers the job done today' 200 ".day != null and .since != null and (.jobs | map(select(.key == \"$KEY\")) | .[0] | .state == \"done\" and (.notes_since | length) > 0 and (.checklist | length) == 2)"
+req GET '/report/activity?since=yesterday';            expect 'report since an ISO-ish time' 200 '.jobs | type == "array"'
+req GET '/report/activity?since=1';                    expect 'report since too long ago -> 422' 422
+req POST /reports '{}';                                expect 'report without body -> 422' 422
+req POST /reports '{"body":"Update","colour":"red"}';  expect 'report unknown field -> 422' 422
+# Storing a report would replace the real latest one on a deployed board, so only locally.
+case "$BASE" in
+    http://127.0.0.1:* | http://localhost:*)
+        req POST /reports '{"body":"Update for smoke\n- did things"}'
+        expect 'report stored -> 201' 201 '.report.machine == "local" and .report.body == "Update for smoke\n- did things" and (.report.created_ts == null)'
+        req GET /reports/latest;                       expect 'latest report returned' 200 '.report.body == "Update for smoke\n- did things" and (.requested | type) == "boolean"'
+        ;;
+    *)
+        req GET /reports/latest;                       expect 'latest report endpoint' 200 '(.requested | type) == "boolean"'
+        ;;
+esac
+req GET /reports;                                      expect 'GET /reports -> 405' 405
+
 req GET /jobs/NOPE-404;                               expect 'missing job -> 404' 404
 req GET /nothing;                                     expect 'unknown route -> 404' 404
 req DELETE "/jobs/$KEY";                              expect 'DELETE -> 405' 405

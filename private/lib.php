@@ -6,7 +6,7 @@ const OPEN_STATES   = ['queued', 'in_progress', 'blocked', 'ready_for_review'];
 const SOURCES       = ['jira', 'adhoc'];
 const EVENT_KINDS   = ['note', 'progress', 'blocker', 'decision', 'error'];
 const KEY_PATTERN   = '/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/';
-const SCHEMA_VERSION = 4;          // schema.sql is idempotent; bumping re-applies it to add new tables
+const SCHEMA_VERSION = 5;         // schema.sql is idempotent; bumping re-applies it to add new tables
 const JIRA_KEY_PATTERN = '/^[A-Z][A-Z0-9_]+-[1-9][0-9]{0,9}$/';
 const JIRA_MAX = 20;               // Jira tickets per job
 // Selects a job's Jira tickets as "position:KEY ..." (sorted in PHP: GROUP_CONCAT order is not guaranteed).
@@ -25,6 +25,7 @@ const LIMITS = [
     'session'        => 200,
     'role'           => 50,
     'status'         => 200,
+    'body'           => 20000,   // a daily report
 ];
 
 final class HttpError extends RuntimeException
@@ -1162,6 +1163,150 @@ function dashboard_data(string $q = ''): array
         'machine_seen' => $machineSeen,
         'jira_base'    => $jiraBase,
     ];
+}
+
+// ---------------------------------------------------------------- daily report
+
+function display_tz(): DateTimeZone
+{
+    $tz = (string) (config()['display_timezone'] ?? 'UTC');
+    return new DateTimeZone(in_array($tz, DateTimeZone::listIdentifiers(), true) ? $tz : 'UTC');
+}
+
+/** Midnight of $ts's day in display_timezone, and that day as YYYY-MM-DD. */
+function report_day(int $ts): array
+{
+    $d = (new DateTimeImmutable('@' . $ts))->setTimezone(display_tz())->setTime(0, 0);
+    return [$d->format('Y-m-d'), $d->getTimestamp()];
+}
+
+/** ?since= as Unix seconds or ISO 8601; default today's midnight. At most 31 days back. */
+function report_since(mixed $since, int $now): int
+{
+    if ($since === null || $since === '') {
+        return report_day($now)[1];
+    }
+    if (!is_string($since) && !is_int($since)) {
+        throw new HttpError(422, 'since must be Unix seconds or an ISO 8601 time');
+    }
+    $ts = is_int($since) || ctype_digit($since) ? (int) $since : strtotime($since);
+    if ($ts === false || $ts > $now || $ts < $now - 31 * 86400) {
+        throw new HttpError(422, 'since must be a time in the last 31 days');
+    }
+    return $ts;
+}
+
+/**
+ * GET /report/activity?since= — what a daily report covers: jobs updated or noted since then,
+ * plus every job still in progress or blocked, with their checklist and the notes since then.
+ */
+function report_activity(array $query): array
+{
+    $db    = db();
+    $now   = time();
+    $since = report_since($query['since'] ?? null, $now);
+    $st = $db->prepare(
+        "SELECT j.*, " . JIRA_SQL . " FROM jobs j
+         WHERE j.updated_at >= ? OR j.state IN ('in_progress','blocked')
+            OR EXISTS (SELECT 1 FROM events e WHERE e.job_id = j.id AND e.created_at >= ?)
+         ORDER BY j.updated_at DESC LIMIT 200"
+    );
+    $st->execute([$since, $since]);
+    $items  = $db->prepare('SELECT title, done FROM checklist_items WHERE job_id = ? ORDER BY position, id');
+    $events = $db->prepare('SELECT * FROM (SELECT * FROM events WHERE job_id = ? AND created_at >= ? ORDER BY id DESC LIMIT 40) ORDER BY id');
+    $jobs = [];
+    foreach ($st->fetchAll() as $row) {
+        $job = format_job($row, $now);
+        unset($job['age_seconds']);
+        $items->execute([$row['id']]);
+        $job['checklist'] = array_map(fn ($r) => ['title' => $r['title'], 'done' => (bool) $r['done']], $items->fetchAll());
+        $events->execute([$row['id'], $since]);
+        $job['notes_since'] = array_map(fn ($r) => [
+            'kind'       => $r['kind'],
+            'note'       => $r['note'],
+            'created_at' => iso($r['created_at']),
+        ], $events->fetchAll());
+        $jobs[] = $job;
+    }
+    return [
+        'day'      => report_day($since)[0],
+        'timezone' => display_tz()->getName(),
+        'since'    => iso($since),
+        'until'    => iso($now),
+        'jobs'     => $jobs,
+    ];
+}
+
+/** POST /reports {body, since?} — stores a report written by a machine; clears a pending request. */
+function save_report(array $body, string $machine): array
+{
+    reject_unknown($body, ['body', 'since']);
+    if (!array_key_exists('body', $body)) {
+        throw new HttpError(422, 'body is required');
+    }
+    $text  = str_field($body, 'body', false, true);
+    $now   = time();
+    $since = report_since($body['since'] ?? null, $now);
+    return tx(function (PDO $db) use ($text, $since, $machine, $now): array {
+        $db->prepare('INSERT INTO reports (report_day, period_start, body, machine, created_at) VALUES (?, ?, ?, ?, ?)')
+           ->execute([report_day($since)[0], $since, $text, $machine, $now]);
+        $id = (int) $db->lastInsertId();
+        $db->prepare("DELETE FROM settings WHERE name = 'report_request' AND CAST(substr(value, 1, instr(value, '|') - 1) AS INTEGER) <= ?")
+           ->execute([$now]);
+        $r = latest_report($db);
+        unset($r['created_ts']);
+        return ['report' => $r];
+    });
+}
+
+function latest_report(?PDO $db = null): ?array
+{
+    $row = ($db ?? db())->query('SELECT * FROM reports ORDER BY id DESC LIMIT 1')->fetch();
+    return $row ? [
+        'id'           => $row['id'],
+        'day'          => $row['report_day'],
+        'period_start' => iso($row['period_start']),
+        'body'         => $row['body'],
+        'machine'      => $row['machine'],
+        'created_at'   => iso($row['created_at']),
+        'created_ts'   => $row['created_at'],
+    ] : null;
+}
+
+/** A report asked for on the dashboard and not yet written: ['at' => ts, 'by' => user] or null. */
+function report_request(): ?array
+{
+    $st = db()->prepare("SELECT value FROM settings WHERE name = 'report_request'");
+    $st->execute();
+    $v = $st->fetchColumn();
+    if (!is_string($v) || !str_contains($v, '|')) {
+        return null;
+    }
+    [$at, $by] = explode('|', $v, 2);
+    return ['at' => (int) $at, 'by' => $by];
+}
+
+/** GET /reports/latest — the latest report and whether the dashboard asked for a new one. */
+function report_status(): array
+{
+    $req = report_request();
+    $r   = latest_report();
+    if ($r !== null) {
+        unset($r['created_ts']);
+    }
+    return [
+        'report'       => $r,
+        'requested'    => $req !== null,
+        'requested_at' => $req === null ? null : iso($req['at']),
+        'requested_by' => $req['by'] ?? null,
+    ];
+}
+
+/** Dashboard "Write a new report": a machine running `agent-status report --if-requested` picks it up. */
+function request_report_from_dashboard(string $user): void
+{
+    db()->prepare("INSERT OR REPLACE INTO settings (name, value) VALUES ('report_request', ?)")
+        ->execute([time() . '|' . mb_substr($user, 0, 100)]);
 }
 
 /** GET /heartbeats */
